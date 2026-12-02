@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f7f4">
+  <title>OpenSLA Chatbox</title>
+  <meta name="description" content="OpenSLA demo: patient monitor signals, OpenSLA output, and a chat about the case.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=54">
+  <script src="config.js?v=54"></script>
+  <script src="app.js?v=54" defer></script>
+</head>
+<body>
+
+<header class="nav" id="nav">
+  <div class="nav-inner">
+    <a class="brand" id="brand" href="#" aria-label="OpenSLA, back to the top">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="brand-name">OpenSLA</span>
+    </a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <button class="nav-pill" id="nav-cases" type="button" hidden>Patient profiles</button>
+      <a class="nav-pill solid" id="project-link" href="#" target="_blank" rel="noopener">Project page <span aria-hidden="true">&#8599;</span></a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- The first screen is the product itself: a monitor showing one patient's signals, with OpenSLA reading them. -->
+  <section class="hero" id="top">
+    <div class="hero-copy">
+      <h1>OpenSLA <span class="shine">Chatbox</span></h1>
+    </div>
+
+    <div class="backdrop">
+      <div class="window" id="window">
+        <div class="titlebar">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="win-title">OpenSLA Monitor</span>
+          <span></span>
+        </div>
+        <div class="panes">
+          <aside class="side" id="side" aria-label="Patients"></aside>
+
+          <section class="monitor" aria-label="Signals">
+            <div class="mon-top">
+              <div class="mon-views" id="mon-views"></div>
+              <div class="mon-tools" id="mon-tools"></div>
+            </div>
+            <div class="mon-stage">
+              <div class="mon-body">
+                <div class="scope" id="scope">
+                  <canvas class="traces" id="traces" aria-hidden="true"></canvas>
+                  <div class="channels" id="channels" aria-hidden="true"></div>
+                </div>
+                <div class="vitals" id="vitals" data-flag="T0"></div>
+              </div>
+              <div class="params" id="params" hidden></div>
+            </div>
+          </section>
+
+          <section class="agent" aria-label="OpenSLA">
+            <div class="agent-top"><span class="mark" aria-hidden="true"></span><b>OpenSLA</b><span id="agent-model"></span><button class="replay" id="replay" type="button" hidden>Replay demo</button></div>
+            <div class="agent-log" id="log" aria-live="polite"></div>
+            <div class="agent-ask" id="ask"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Second screen: the patients of this demo, each with a persona. -->
+  <section class="cases" id="cases" hidden>
+    <div class="wrap">
+      <div class="cases-head">
+        <h2>Patient profiles</h2>
+      </div>
+      <div class="case-grid" id="case-grid"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap foot-inner">
+    <span class="foot-brand"><span class="mark" aria-hidden="true"></span>OpenSLA</span>
+  </div>
+</footer>
+
+<!-- The record of the patient on the monitor, opened from the monitor. -->
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" aria-label="Record" hidden></aside>
+
+</body>
+</html>
