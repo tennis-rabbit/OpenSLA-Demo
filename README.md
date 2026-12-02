@@ -76,9 +76,18 @@ Wording is plain on purpose: no slogans, captions, legends, status lines or disc
 
 ## Deploying
 
+The public page is https://tennis-rabbit.github.io/OpenSLA-Demo/ . GitHub Pages serves the
+`gh-pages` branch of this repository, so a change goes live with:
+
+```
+git push origin main
+git push origin main:gh-pages
+```
+
 `apiBase` in `config.js` picks the backend by where the page is opened: on `localhost` it is the
-backend on port 8787, anywhere else the Supabase function of the `opensla-demo` project. To
-publish, put the folder on any static host and add that site's origin to the backend's
-`ALLOWED_ORIGINS`. Visitors are asked for an access code on arrival.
+backend on port 8787, anywhere else the Supabase function of the `opensla-demo` project. Adding
+`?backend=supabase` to a local address tries the hosted backend from this computer. A site on
+another host needs its origin added to the backend's `ALLOWED_ORIGINS`. Visitors are asked for
+an access code on arrival; codes are issued with the backend's `tools/supabase_admin.py`.
 
 This repository holds no patient data. Everything shown comes from the backend at run time.
