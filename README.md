@@ -23,14 +23,14 @@ placeholder chat replies.
 |---|---|
 | `index.html` | Page skeleton: the product window, the patient profiles, the record panel |
 | `styles.css` | Styles: neutral product-page chrome, a dark monitor in bedside-monitor colours |
-| `app.js` | All behaviour: the monitor and its views, OpenSLA's step log, streaming chat, patient profiles, record |
-| `config.js` | The backend address, the project page link, the ten patients, and the decision point the page opens with |
+| `app.js` | All behaviour: the monitor and its views, the demo conversation, streaming chat, patient profiles, record |
+| `config.js` | The backend address, the project page link, the patients, and the decision point the page opens with |
 
 ## What is on the page
 
 The first screen is one window with three panes.
 
-- **Patients** (left). The ten patients of the demo, "Patient 01" to "Patient 10"; click to open one.
+- **Patients** (left). The nine patients of the demo, "Patient 01" to "Patient 09"; click to open one.
   Which visits they are is set by `patients` in `config.js`.
 - **Monitor** (middle). The patient's real signals, always on, laid out like a bedside monitor.
   Two switches choose what is drawn:
@@ -58,9 +58,15 @@ The first screen is one window with three panes.
   action evidence. The visitor's own conversation follows underneath; those answers come from
   the language model behind the backend. "Skip", or simply sending a question, leaves the demo
   out: the pane is empty and the conversation starts right away. A question sent while the demo
-  is running ends it. The button at the top of the pane plays the demo at any time. "Add to chat" in the composer
-  chooses what the language model is given on top of the record (caption, caption + prediction,
-  prediction, observation, or nothing more); changing it starts a new chat.
+  is running ends it. The button at the top of the pane plays the demo at any time.
+
+  Every question comes with the patient's background and the names of the recorded signals; the line
+  at the top of the pane says so. "Add to chat" in the composer holds two more boxes to tick, in any
+  combination: the CodeAct analysis (computed by code from the signals, where the backend's bundle
+  carries one for this decision point) and OpenSLA (its caption and action prediction; with CodeAct
+  ticked too, the analysis takes the place of the caption). A question shows what was added to it.
+  Each combination keeps its own conversation, so the same question can be asked again with other
+  boxes ticked and the answers compared.
 
 `layout` in `config.js` decides where the OpenSLA pane sits. With `"pinned"` (the current setting) it
 leaves the window and is docked at the right of the page, full height, and stays there while the page

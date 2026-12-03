@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=54">
-  <script src="config.js?v=54"></script>
-  <script src="app.js?v=54" defer></script>
+  <link rel="stylesheet" href="styles.css?v=73">
+  <script src="config.js?v=73"></script>
+  <script src="app.js?v=73" defer></script>
 </head>
 <body>
 
@@ -59,11 +59,13 @@
                 <div class="vitals" id="vitals" data-flag="T0"></div>
               </div>
               <div class="params" id="params" hidden></div>
+              <div class="actions" id="actions" hidden></div>
             </div>
           </section>
 
           <section class="agent" aria-label="OpenSLA">
             <div class="agent-top"><span class="mark" aria-hidden="true"></span><b>OpenSLA</b><span id="agent-model"></span><button class="replay" id="replay" type="button" hidden>Replay demo</button></div>
+            <div class="agent-base" id="agent-base" hidden>Patient background included</div>
             <div class="agent-log" id="log" aria-live="polite"></div>
             <div class="agent-ask" id="ask"></div>
           </section>

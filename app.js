@@ -13,18 +13,34 @@
   const SVG = "http://www.w3.org/2000/svg";
   const REDUCE = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
-  // What is added to the conversation on top of the patient's record: [backend evidence profile, menu entry, chip].
-  const PROFILES = [
-    ["caption_only", "+ Caption", "Caption"],
-    ["caption_head", "+ Caption + prediction", "Caption + prediction"],
-    ["head_only", "+ Prediction", "Prediction"],
-    ["observation_only", "+ Observation", "Observation"],
-    ["context_only", "Record only", ""],
-  ];
+  // What a visitor can add for the language model. The patient's background and the names of the recorded signals are
+  // always there. Each combination has its evidence profile in the backend; the second name is for a backend from
+  // before the checkboxes, which has no profile for CodeAct alone.
+  const ADD = [["codeact", "CodeAct analysis", "CodeAct"], ["sla", "OpenSLA", "OpenSLA"]];
+  const PROFILE = { "": ["base", "without_sla", "context_only"], codeact: ["base_codeact"], sla: ["base_sla", "caption_head"], "codeact sla": ["base_codeact_sla", "with_sla", "caption_head"] };
   const SUGGESTIONS = ["What is going on here?", "What should happen next, and why?", "Which signals support that?"];
   // The demo's first answer has the caption's three facets: [name, caption sections it is read from, sentences at most].
   const FACETS = [["Observational", ["NUMERIC", "WAVEFORM", "LAB_RESULT"], 2], ["Relational", ["CROSS_SIGNAL", "TEMPORAL"], 1], ["Global", ["GLOBAL"], 1]];
   const DULL = /did not meet|not available|no usable|not interpreted|limited continuity|internally inconsistent|not used for/i;   // caption sentences that only say something is missing
+  // How each kind of action is written on the page, and the word that says it in an answer, where the plain id does not do.
+  const ACTIONS = {
+    airway_extubation: ["Extubation", "extubat"], airway_induction_paralytic: ["Induction agent or paralytic", "induction agent|paralytic"],
+    albumin_volume_expander: ["Albumin or volume expander", "albumin|volume expander"], anticoag_antiplatelet: ["Anticoagulant or antiplatelet", "anticoag|antiplatelet"],
+    antiviral_antifungal: ["Antiviral or antifungal", "antiviral|antifungal"], cardioversion_pacing: ["Cardioversion or pacing", "cardioversion|pacing"],
+    insulin_glucose: ["Insulin or glucose", "insulin"], noninvasive_ventilation: ["Non-invasive ventilation", "non-?invasive"],
+    nonopioid_analgesic: ["Non-opioid pain medicine", "non-?opioid"], opioid_analgesic: ["Opioid pain medicine", "(?:^|[^-n])opioid"],
+    rate_rhythm_control: ["Rate or rhythm control", "(?:rate|rhythm)[^.\\n]{0,20}control"], respiratory_support_med: ["Respiratory medicine", "respiratory medic"],
+    reversal_antidote: ["Reversal agent or antidote", "reversal|antidote"], sedative_anxiolytic: ["Sedative or anxiolytic", "sedat|anxiolytic"],
+    inotrope_vasodilator: ["Inotrope or vasodilator", "inotrop|vasodilat"], infectious_test: ["Infection test", "infection test"], chest_xray: ["Chest X-ray", "chest x-?ray"],
+    imaging_order: ["Imaging", "imaging"], ecg_order: ["ECG", "\\becg\\b"], echo_order: ["Echocardiogram", "echocardiogra"], eeg_order: ["EEG", "\\beeg\\b"],
+    nebulizer_treatment: ["Nebulizer treatment", "nebuli"],
+  };
+  // Tests (an ECG, a blood culture, an X-ray) are among the predicted categories but are not something that is done for the
+  // patient, so the page leaves them out: only treatments count as an action here.
+  const treatments = (k) => k.sla.categories.filter((c) => c.need_type !== "diagnostic").sort((a, b) => b.probability - a.probability);
+  // From this word on, an answer is about what is done next, not about what is already in the record.
+  const ABOUT_NEXT = /predict|next (?:step|action|likely)|likely next|\baction|\*\*why/i;
+  const NO_ACTION = /\bno (?:\w+ ){0,3}action|\bnot? (?:\w+ ){0,3}(?:predicted|needed)/i;
   const WORDS = { ecg: "ECG", eeg: "EEG", xray: "X-ray", iv: "IV", cbc: "CBC", ct: "CT" };
   const TABLE_KEYS = new Set(["patient_context", "past_actions_orders", "past_actions_orders_recent", "past_actions_orders_older", "past_resulted_labs"]);
   const CARE_UNITS = { CSRU: "Cardiac surgery recovery unit", MICU: "Medical ICU", SICU: "Surgical ICU", CCU: "Coronary care unit", TSICU: "Trauma surgical ICU" };
@@ -53,7 +69,7 @@
 
   const state = {
     health: null, manifest: null, cases: new Map(), visits: [], dataset: null, action: "all", limit: 12,
-    caseId: null, kase: null, revealed: false, profile: "caption_head", chat: [], busy: false, abort: null,
+    caseId: null, kase: null, add: { codeact: false, sla: false }, chat: [], busy: false, abort: null,
     accessCode: "", drawer: false, mode: "", mon: null,
   };
 
@@ -85,7 +101,7 @@
     svg("path", { d: ICONS[name] }));
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const sentence = (s) => { const t = String(s).trim().toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
-  const pretty = (id) => { const s = String(id).split("_").map((w) => WORDS[w] || w).join(" "); return s.charAt(0).toUpperCase() + s.slice(1); };
+  const pretty = (id) => { if (ACTIONS[id]) return ACTIONS[id][0]; const s = String(id).split("_").map((w) => WORDS[w] || w).join(" "); return s.charAt(0).toUpperCase() + s.slice(1); };
   const initials = (s) => String(s).split(/\s+/).map((w) => w.charAt(0)).join("").toUpperCase();
   const fmtP = (p) => (p == null ? "n/a" : p.toFixed(2));
   const fmtT = (m) => (m === 0 ? "T0" : "T" + (m > 0 ? "+" : "−") + Math.abs(m) + " min");
@@ -217,11 +233,26 @@
       ctx.globalAlpha = 1;
     }
 
+    /** Undo the scrambling of a waveform response (see scramble in the backend). */
+    async function clear(buf, seed) {
+      const key = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed)));
+      let [x, y, z, w] = [0, 4, 8, 12].map((i) => key.getUint32(i, true));
+      const out = new Uint32Array(Math.ceil(buf.byteLength / 4));
+      new Uint8Array(out.buffer).set(new Uint8Array(buf));
+      for (let i = 0; i < out.length; i++) {
+        const t = x ^ (x << 11);
+        x = y; y = z; z = w;
+        w = (w ^ (w >>> 19) ^ t ^ (t >>> 8)) >>> 0;
+        out[i] ^= w;
+      }
+      return out.buffer.slice(0, buf.byteLength);
+    }
     /** Fetch every sample of one channel, once, and redraw when it is here. */
     function want(L) {
       if (!L.full || L.raw || L.loading) return;
       L.loading = true;
-      api(L.url).then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error("no waveform"))))
+      api(L.url + "?v=2").then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error("no waveform"))))
+        .then((buf) => clear(buf, state.accessCode + "|" + L.seed))
         .then((buf) => { L.raw = new Int16Array(buf); L.loading = false; if (lanes().includes(L)) layout(); })
         .catch(() => { L.loading = false; L.full = null; if (lanes().includes(L)) layout(); });
     }
@@ -549,7 +580,7 @@
       }
       wave.push({ name: label, label: numLabel, big, bigAt, unit: big ? unit : "", color: TONE[tone], loop: loopOf(wv.strip.values), flat: loopOf(wv.strip.values, true),
         n: wv.strip.values.length, fs: wv.strip.fs, phase: 0, overview: wv.overview || null,
-        full: wv.full || null, url: "/api/wave/" + encodeURIComponent(k.case_id) + "/" + encodeURIComponent(name) });
+        full: wv.full || null, seed: k.case_id + "|" + name, url: "/api/wave/" + encodeURIComponent(k.case_id) + "/" + encodeURIComponent(name) });
     }
 
     const numeric = [], taken = new Set();
@@ -589,6 +620,7 @@
     $("#mon-views").replaceChildren();
     $("#mon-tools").replaceChildren();
     $("#params").hidden = true;
+    lamps.hide();
     scene.show({ wave: sampleLanes(), num: [] }, 30, true);
   }
 
@@ -634,24 +666,17 @@
     }
 
     function verdictCard(k) {
-      const s = k.sla, need = s.necessity, win = Math.round(k.setting.action_window_min);
-      const top = s.categories.filter((c) => c.selected).sort((a, b) => b.probability - a.probability).slice(0, 3);
+      const s = k.sla, need = s.necessity, win = k.setting.action_window_min;
+      const top = treatments(k).filter((c) => c.selected).slice(0, 3);
       const wrap = el("div", { class: "verdict" }), fill = el("i", {});
       function fillIn() {
-        const happened = new Set((k.recorded.categories || []).concat((k.recorded.actions || []).map((a) => a.category)));
-        const acts = k.recorded.actions || [];
         wrap.replaceChildren(...[
-          el("div", { class: "verdict-row" }, el("span", { class: "label" }, "Next " + win + " minutes"),
+          el("div", { class: "verdict-row" }, el("span", { class: "label" }, win ? "Next " + Math.round(win) + " minutes" : "Next action"),
             el("strong", {}, need.action_needed ? "Action needed" : "No action needed", el("span", {}, fmtP(need.probability)))),
           el("div", { class: "meter", title: "Probability that an action is needed; the tick is the decision threshold" }, fill,
             el("em", { style: "left:" + Math.round(need.threshold * 100) + "%" })),
           el("div", { class: "pills" },
-            top.length ? top.map((c) => el("span", { class: "pill" + (state.revealed && happened.has(c.id) ? " rec" : "") }, pretty(c.id), el("b", {}, fmtP(c.probability))))
-              : el("span", { class: "pill quiet" }, "No category above its threshold"),
-            state.revealed ? null : el("button", { class: "linkbtn", type: "button", onclick: () => { state.revealed = true; fillIn(); if (state.drawer) renderDrawer(); } }, "Reveal what happened")),
-          state.revealed ? el("p", { class: "happened" }, el("b", {}, "Recorded"),
-            acts.length ? acts.slice(0, 3).map((a) => sentence(a.label || pretty(a.category))).join(" · ") + (acts.length > 3 ? " · and " + (acts.length - 3) + " more" : "")
-              : "No action in the next " + win + " minutes.") : null].filter(Boolean));
+            top.length ? top.map((c) => el("span", { class: "pill" }, pretty(c.id), el("b", {}, fmtP(c.probability)))) : el("span", { class: "pill quiet" }, "No category above its threshold"))]);
       }
       fillIn();
       return { node: wrap, refresh: fillIn, show() { requestAnimationFrame(() => { fill.style.width = Math.round(need.probability * 100) + "%"; }); } };
@@ -664,6 +689,7 @@
       const verdict = verdictCard(k);
       agent.refresh = verdict.refresh;
       made.clear();
+      lamps.reset();
       log.replaceChildren(anchor);
       const put = (node) => { keep(() => log.insertBefore(node, anchor)); return node; };
       const wait = async (ms) => { if (!skip) await sleep(ms); return my === run; };
@@ -680,12 +706,13 @@
         if (my !== run || halt) return;                            // the visitor asked something: the demo stops asking
         put(el("div", { class: "msg user" }, turn.attach ? el("span", { class: "attach" }, turn.attach) : null, turn.q));
         if (!(await wait(700))) return;
-        const answer = put(el("div", { class: "msg bot ans" }, el("span", { class: "typing", "aria-label": "Answering" }, el("i", {}), el("i", {}), el("i", {}))));
+        const answer = put(el("div", { class: "msg bot ans" }, working(true)));
         if (!(await wait(850))) return;
         const kind = el("p", { class: "kind" }, turn.kind);
         if (turn.card) {
           keep(() => answer.replaceChildren(kind, verdict.node));
           verdict.show();
+          lamps.all();
         } else if (turn.lines) {
           const list = el("dl", { class: "facets" });
           keep(() => answer.replaceChildren(kind, list));
@@ -727,14 +754,18 @@
       log.replaceChildren(anchor);
     }
 
+    /** What stands in a bubble until the first word of its answer. OpenSLA is named only where the answer is given its results. */
+    function working(sla) { return el("span", { class: "typing" }, sla ? "OpenSLA is working" : "Thinking", el("i", {}), el("i", {}), el("i", {})); }
+
     // Conversation bubbles are kept and updated in place: rebuilding one for every streamed word replays its entrance.
     const made = new Map();
     function paint(node, m) {
-      const cls = "msg " + (m.role === "assistant" ? "bot" : m.role);
+      const cls = m.role === "user" ? "msg user" : m.error ? "msg error" : "msg bot";
       if (node.className !== cls) node.className = cls;
-      if (m.role !== "assistant") node.textContent = m.content;
+      if (m.role === "user") node.replaceChildren(...(m.given ? [el("span", { class: "attach" }, m.given)] : []), m.content);   // what was added to this question
+      else if (m.error) node.textContent = m.error;
       else if (m.content) node.replaceChildren(...richText(m.content));
-      else if (!node.firstChild) node.append(el("span", { class: "typing", "aria-label": "Answering" }, el("i", {}), el("i", {}), el("i", {})));
+      else if (!node.firstChild) node.append(working(m.combo.split(" ").includes("sla")));
     }
     function thread() {
       for (const [m, node] of made) if (!state.chat.includes(m)) { node.remove(); made.delete(m); }
@@ -802,18 +833,20 @@
         el("div", { class: "gate-row" }, input, el("button", { class: "btn", type: "submit" }, "Enter")),
         rejected ? el("p", { class: "gate-note" }, "That code was not accepted.") : null].filter(Boolean)));
     $("#ask").replaceChildren();
+    $("#agent-base").hidden = true;
     input.focus();                                               // also brings the field into view where the pane sits below the window
   }
   function showOffline() {
     showSample();
     agent.still("Offline", "The demo backend is not reachable.");
+    $("#agent-base").hidden = true;
     $("#ask").replaceChildren(el("div", { class: "suggest" }, el("button", { type: "button", onclick: boot }, "Try again")));
   }
 
   // ---------- one decision point in the window ----------
   async function selectCase(id) {
     if (state.abort) state.abort.abort();
-    Object.assign(state, { caseId: id, revealed: false, showAll: false, chat: [], busy: false });
+    Object.assign(state, { caseId: id, showAll: false, chat: [], busy: false });
     history.replaceState(null, "", "#" + id);
     renderSide();
     markCurrent();
@@ -839,6 +872,7 @@
     state.mon = mon;
     scene.show({ wave: mon.wave, num: mon.num }, k.setting.history_min);
     renderTools();
+    lamps.show(k);
     $("#replay").hidden = false;
     $("#replay").textContent = state.mode === "demo" ? "Replay demo" : "Play demo";
     if (state.mode === "demo") return agent.play(k, mon);
@@ -868,6 +902,45 @@
     $("#mon-tools").replaceChildren(...tools);
     renderParams();
   }
+  /** The last row of the monitor: the actions OpenSLA predicts, dark until the chat speaks of them. An action that
+      lights up carries a check if it is among those recorded after T0; what was recorded shows once the row is lit. */
+  const lamps = (() => {
+    const box = $("#actions");
+    let pills = [];
+    function show(k) {
+      const need = k.sla.necessity.action_needed, win = k.setting.action_window_min, acts = k.recorded.actions || [];
+      const kinds = treatments(k), isTest = new Set(k.sla.categories.filter((c) => !kinds.includes(c)).map((c) => c.id));
+      const took = new Set((k.recorded.categories || []).concat(acts.map((a) => a.category)).filter((id) => !isTest.has(id)));
+      // two things are predicted: whether an action is needed ("" below), and of which categories
+      const ids = [""].concat(need ? kinds.filter((c) => c.selected).map((c) => c.id) : []);
+      pills = ids.map((id) => ({ id, need, node: el("span", { class: "lamp" + ((id ? took.has(id) : need === !!took.size) ? " hit" : "") }, id ? pretty(id) : need ? "Action needed" : "No action") }));
+      const row = (cls, label, nodes) => el("div", { class: "act " + cls }, el("span", {}, label), el("div", {}, nodes));
+      box.replaceChildren(row("pred", win ? "OpenSLA, next " + Math.round(win) + " min" : "OpenSLA, next action", pills.map((p) => p.node)),
+        row("rec", "Recorded", [el("span", { class: "lamp" }, took.size ? "Action" : "No action")].concat(
+          [...new Set([...ids, ...took])].filter((id) => took.has(id)).map((id) => el("span", { class: "lamp" }, pretty(id))))));
+      box.hidden = false;
+      reset();
+    }
+    function light(some) {
+      for (const p of some) p.node.classList.add("on");
+      if (some.length) box.classList.add("lit");
+    }
+    function reset() {
+      for (const p of pills) p.node.classList.remove("on");
+      box.classList.remove("lit");
+    }
+    /** Light what an answer names, reading only from where it starts to speak of what is done next. */
+    function read(text) {
+      const from = text.search(ABOUT_NEXT);
+      if (from < 0) return;
+      const rest = text.slice(from);
+      const said = pills.filter((p) => p.id && new RegExp((ACTIONS[p.id] || [0, p.id.replace(/_/g, "[ _-]")])[1], "i").test(rest));
+      const yesno = pills.filter((p) => !p.id && (p.need ? said.length > 0 : NO_ACTION.test(text)));
+      light(yesno.concat(said));
+    }
+    return { show, reset, read, all() { light(pills); }, hide() { box.hidden = true; } };
+  })();
+
   /** The vital signs without a wave, as of the moment the monitor is showing. */
   function renderParams() {
     const sec = scene.time, tiles = scene.view.kind === "wave" ? state.mon.tiles : [];
@@ -908,15 +981,20 @@
       onkeydown: (ev) => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); submit(); } } });
     const go = el("button", { class: "send", type: "submit", "aria-label": "Send", disabled: true }, icon("up"));
     const submit = () => { const text = box.value.trim(); if (text && !state.busy) send(text); };
-    const reset = () => { if (state.abort) state.abort.abort(); state.busy = false; state.chat = []; agent.thread(); renderAsk(); };
-    const chosen = PROFILES.find(([id]) => id === state.profile) || PROFILES[0];
-    const menu = el("div", { class: "addmenu", role: "menu", hidden: true }, PROFILES.map(([id, label]) =>
-      el("button", { type: "button", role: "menuitemradio", "aria-checked": String(id === state.profile),
-        onclick: () => { if (id === state.profile) return closeAdd(); state.profile = id; reset(); } }, label)));
+    const reset = () => { if (state.abort) state.abort.abort(); state.busy = false; state.chat = []; lamps.reset(); agent.thread(); renderAsk(); };
+    $("#agent-base").hidden = false;
+    const chips = el("span", { class: "chips" });
+    const showChips = () => chips.replaceChildren(...added().map((id) => el("span", { class: "added" }, ADD.find((a) => a[0] === id)[2])));
+    // the menu stays open while boxes are ticked, and what has been typed is left alone
+    const tick = (id) => (ev) => { state.add[id] = !state.add[id]; ev.currentTarget.setAttribute("aria-checked", String(state.add[id])); showChips(); };
+    const menu = el("div", { class: "addmenu", role: "menu", hidden: true },
+      el("button", { type: "button", role: "menuitemcheckbox", "aria-checked": "true", disabled: true }, "Patient background + signal names (" + state.kase.setting.history_min + " min)"),
+      ADD.map(([id, label]) => el("button", { type: "button", role: "menuitemcheckbox", "aria-checked": String(added().includes(id)), disabled: !canAdd(id), onclick: tick(id) }, label)));
+    showChips();
     const add = el("div", { class: "addctx" },
       el("button", { class: "addbtn", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
         onclick: (ev) => { const open = menu.hidden; menu.hidden = !open; ev.currentTarget.setAttribute("aria-expanded", String(open)); } }, icon("plus"), "Add to chat"),
-      chosen[2] ? el("span", { class: "added" }, chosen[2]) : null, menu);
+      chips, menu);
     $("#ask").replaceChildren(...[
       state.chat.length ? null : el("div", { class: "suggest" }, SUGGESTIONS.map((q) => el("button", { type: "button", onclick: () => !state.busy && send(q) }, q))),
       el("form", { class: "composer", onsubmit: (ev) => { ev.preventDefault(); submit(); } }, box,
@@ -937,54 +1015,73 @@
     if (go) go.disabled = busy || !(box && box.value.trim());
   }
 
+  const profileOf = (combo) => PROFILE[combo].find((p) => (state.health.evidence_profiles || []).includes(p));
+  /** CodeAct can be added where this decision point has an analysis and the backend knows how to send it. */
+  const canAdd = (id) => id !== "codeact" || (state.kase.signal_evidence === "analysis" && !!profileOf("codeact"));
+  /** What is added to the next question, in the order of the menu. */
+  const added = () => ADD.map((a) => a[0]).filter((id) => state.add[id] && canAdd(id));
+
+  /** One streamed answer from the backend. Resolves to "" when it went well, else to what the visitor is told. */
+  async function answerFrom(profile, caseId, messages, signal, onText) {
+    const res = await api("/api/chat", { method: "POST", signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ case_id: caseId, evidence_profile: profile, messages }) });
+    if (res.status === 429) {
+      const scope = (await res.json()).scope, most = (state.health.limits || {}).chat_per_visitor_day;
+      if (scope === "visitor_day") return "You have reached today's limit" + (most ? " of " + most + " questions" : "") + ". Please come back tomorrow.";
+      return scope === "day" ? "The demo has used up its questions for today. Please come back tomorrow." : "Too many questions in a short time. Wait a minute and ask again.";
+    }
+    if (!res.ok) return "The question was not accepted (" + res.status + "). Try a shorter question or start a new chat.";
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = "", got = false, failed = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const line = buffer.slice(0, cut).trim();
+        buffer = buffer.slice(cut + 2);
+        if (!line.startsWith("data:")) continue;
+        const event = JSON.parse(line.slice(5));
+        if (event.delta) { got = true; onText(event.delta); }
+        if (event.error) failed = event.error;
+      }
+    }
+    return failed || (got ? "" : "The language model returned an empty answer.");
+  }
+
   async function send(text) {
-    const caseId = state.caseId, bot = { role: "assistant", content: "" }, first = state.chat.length === 0;
-    const history = state.chat.filter((m) => (m.role === "user" || m.role === "assistant") && m.content).map(({ role, content }) => ({ role, content }));
+    const caseId = state.caseId, first = state.chat.length === 0;
+    const given = added(), combo = given.join(" ");
+    const question = { role: "user", combo, content: text, given: given.map((id) => ADD.find((a) => a[0] === id)[2]).join(" + ") };
+    const reply = { role: "assistant", combo, content: "", error: "" };
+    // Each combination has its own conversation, so that an answer never draws on what was only given to another one.
+    const asked = state.chat.filter((m) => m.combo === combo && m.content && !m.error).concat([question]).map(({ role, content }) => ({ role, content }));
     if (!state.mode) {                             // a question asked from the opening starts the conversation directly
       state.mode = "free";
       agent.clear();
     }
-    state.chat.push({ role: "user", content: text }, bot);
+    state.chat.push(question, reply);
+    lamps.reset();                                 // the row follows the answer that is being given
     state.abort = new AbortController();
+    const signal = state.abort.signal;
     agent.finish();
     agent.thread();
     if (first) renderAsk();
     const box = $("#chat-input");
     if (box) { box.value = ""; box.style.height = "auto"; }
     setBusy(true);
-    const fail = (message) => { state.chat.pop(); state.chat.push({ role: "error", content: message }); };
     try {
-      const res = await api("/api/chat", { method: "POST", signal: state.abort.signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ case_id: caseId, evidence_profile: state.profile, messages: history.concat([{ role: "user", content: text }]) }) });
-      if (res.status === 429) {
-        const scope = (await res.json()).scope;
-        fail(scope === "day" ? "The demo has used up its questions for today. Please come back tomorrow." : "Too many questions in a short time. Wait a minute and ask again.");
-      } else if (!res.ok) {
-        fail("The question was not accepted (" + res.status + "). Try a shorter question or start a new chat.");
-      } else {
-        const reader = res.body.getReader(), decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let cut;
-          while ((cut = buffer.indexOf("\n\n")) >= 0) {
-            const line = buffer.slice(0, cut).trim();
-            buffer = buffer.slice(cut + 2);
-            if (!line.startsWith("data:")) continue;
-            const event = JSON.parse(line.slice(5));
-            if (event.delta) { bot.content += event.delta; agent.last(bot); }
-            if (event.error) fail(event.error);
-          }
-        }
-        if (!bot.content && state.chat[state.chat.length - 1] === bot) fail("The language model returned an empty answer.");
-      }
+      reply.error = await answerFrom(profileOf(combo), caseId, asked, signal, (piece) => {
+        reply.content += piece;
+        if (given.includes("sla")) lamps.read(reply.content);      // only an answer that was given OpenSLA's prediction can light it
+        agent.last(reply);
+      });
     } catch (e) {
-      if (e.name === "AbortError") return;
-      if (e.code === 401) { fail("The access code is no longer accepted."); showGate(true); return; }
-      fail("The connection to the demo was lost. Ask again in a moment.");
+      if (e.code === 401) return showGate(true);
+      reply.error = "The connection to the demo was lost. Ask again in a moment.";
     }
+    if (signal.aborted) return;
     if (state.caseId !== caseId) return;
     agent.thread();
     setBusy(false);
