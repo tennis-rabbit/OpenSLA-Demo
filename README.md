@@ -68,6 +68,37 @@ The first screen is one window with three panes.
   Each combination keeps its own conversation, so the same question can be asked again with other
   boxes ticked and the answers compared.
 
+`intake` in `config.js` decides how a patient is opened. With `"list"`, everything above holds. With `"drop"` (the
+current setting; needs `layout: "pinned"`) the page opens on three columns: the patients as files on the left, an
+empty monitor in the middle, the chat at the right.
+
+- A click on a file opens the patient's profile in the left pane (the record's facts and history). The monitor stays
+  empty and the language model is given the patient's background only.
+- A file dragged onto the monitor (or, once the profile is open, clicked or tapped) brings the signals too. Its channels
+  are fetched with their real progress, and the monitor opens on the full horizon. There a drag across a stretch zooms into it, and
+  again from there, down to two seconds; the wheel and the plus and minus buttons zoom too; the strip under the traces,
+  or scrolling sideways, moves the stretch on screen; a line follows the
+  pointer and the numbers are those of that moment, and a channel's name shows it alone. The model is now also given the
+  names of the signals.
+- "Process by OpenSLA" on the monitor shows a short progress (OpenSLA's output was computed in advance). Then OpenSLA's
+  reading of the signals (the WAVEFORM, NUMERIC and TEMPORAL sentences of its caption) appears on the monitor, each
+  sentence next to the channels it speaks of, the first one in a line and all of them on hover; a number that was
+  checked against the recording (`number_checks`) carries a tick, or a cross where it does not match. "Notes" hides
+  them. OpenSLA is added in "Add to chat", and "Play demo" appears at the top of the chat. Moving to another decision
+  point of the same patient keeps this; another patient starts again without it.
+
+"Actions" sits under the window from the start, blank ("--") until the signals are on the monitor; then it holds the
+treatments recorded in the action window after T0 ("Recorded in the next N min"; "No action" where none was), all dark. Only the chat's answers light it: an
+answer that speaks of what is done next turns the recorded treatments it names green, with a check (the words for each
+are in `ACTIONS` in `app.js`), whatever was added to the question. OpenSLA's own prediction, in the demo, does not
+count. An answer about something else leaves the board as it is; "New chat" or another decision point clears it.
+"Show all" adds every other treatment OpenSLA can predict, under "Not recorded", which an answer lights without the
+check; "Show fewer" folds it away again. Tests are left out. The "+" on a note on the monitor
+opens it, and turns into "−".
+
+No prediction is shown on the page itself. "Patients" at the top of the left pane goes back to the list. Below 1180
+pixels the left pane sits above the monitor. `?intake=list` or `?intake=drop` in the address shows either one.
+
 `layout` in `config.js` decides where the OpenSLA pane sits. With `"pinned"` (the current setting) it
 leaves the window and is docked at the right of the page, full height, and stays there while the page
 scrolls; the window then holds the patients and the monitor. With `"window"` it is the third pane

@@ -15,6 +15,9 @@ window.OPENSLA_CONFIG = {
   // Where the OpenSLA pane sits. "pinned": docked at the right of the page, full height, staying put while the page
   // scrolls. "window": the third pane inside the window, as before.
   layout: "pinned",
+  // How a patient is opened. "drop": dragged from a folder into the window. "list": from a list beside the monitor.
+  // Adding "?intake=list" or "?intake=drop" to the address shows either one.
+  intake: "drop",
   // The decision point the page opens with.
   featuredCase: "mcmed-v075-s1",
 };

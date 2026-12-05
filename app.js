@@ -8,6 +8,9 @@
   "use strict";
 
   const CFG = Object.assign({ apiBase: "http://localhost:8787", projectUrl: "#", featuredCase: "", layout: "window" }, window.OPENSLA_CONFIG || {});
+  // intake "drop": the page opens on an empty window and a folder of patients, and one is dragged in. "list": the patients
+  // stand in a list beside the monitor and the first is open. "?intake=list" in the address shows the other one.
+  const DROP = CFG.layout === "pinned" && ((/[?&]intake=(drop|list)\b/.exec(location.search) || [])[1] || CFG.intake) === "drop";
   const API = CFG.apiBase.replace(/\/+$/, "");
   const CODE_KEY = "opensla-access:" + API;                    // an access code is remembered per backend, for this tab only
   const SVG = "http://www.w3.org/2000/svg";
@@ -33,7 +36,10 @@
     reversal_antidote: ["Reversal agent or antidote", "reversal|antidote"], sedative_anxiolytic: ["Sedative or anxiolytic", "sedat|anxiolytic"],
     inotrope_vasodilator: ["Inotrope or vasodilator", "inotrop|vasodilat"], infectious_test: ["Infection test", "infection test"], chest_xray: ["Chest X-ray", "chest x-?ray"],
     imaging_order: ["Imaging", "imaging"], ecg_order: ["ECG", "\\becg\\b"], echo_order: ["Echocardiogram", "echocardiogra"], eeg_order: ["EEG", "\\beeg\\b"],
-    nebulizer_treatment: ["Nebulizer treatment", "nebuli"],
+    nebulizer_treatment: ["Nebulizer treatment", "nebuli"], fluid_bolus: ["Fluid bolus", "fluid bolus|\\bbolus\\b|iv fluids?"],
+    oxygen_support: ["Oxygen support", "oxygen (?:support|therapy)|supplemental oxygen|high[- ]flow"], airway_procedure: ["Airway procedure", "airway procedure|intubat"],
+    vasopressor: ["Vasopressor", "(?<!oral )vasopressor|\\bpressors?\\b"], oral_vasopressor: ["Oral vasopressor", "oral vasopressor|midodrine"],
+    hemostatic_agent: ["Hemostatic agent", "hemostatic|tranexamic"], ventilator_management: ["Ventilator management", "ventilator"],
   };
   // Tests (an ECG, a blood culture, an X-ray) are among the predicted categories but are not something that is done for the
   // patient, so the page leaves them out: only treatments count as an action here.
@@ -65,12 +71,14 @@
     dock.append(document.querySelector(".agent"));
     document.querySelector("main").append(dock);
     document.body.classList.add("pinned");
+    if (DROP) document.body.classList.add("drop");
   }
 
   const state = {
     health: null, manifest: null, cases: new Map(), visits: [], dataset: null, action: "all", limit: 12,
     caseId: null, kase: null, add: { codeact: false, sla: false }, chat: [], busy: false, abort: null,
     accessCode: "", drawer: false, mode: "", mon: null,
+    signals: false, processed: "", proc: null, reading: null,   // drop: signals on the monitor; the visit OpenSLA has processed; its progress
   };
 
   // ---------- small helpers ----------
@@ -93,7 +101,8 @@
     return node;
   }
   const ICONS = {
-    play: "M7 4l13 8-13 8z", pause: "M8 5v14M16 5v14", up: "M12 19V5M5 12l7-7 7 7", down: "M12 5v14M5 12l7 7 7-7", left: "M15 18l-6-6 6-6", right: "M9 18l6-6-6-6", close: "M6 6l12 12M18 6L6 18",
+    play: "M7 4l13 8-13 8z", minus: "M5 12h14", check: "M5 12l5 5 9-10", cross: "M6 6l12 12M18 6L6 18",
+    folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", inbox: "M12 4v10M8 10l4 4 4-4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3", pause: "M8 5v14M16 5v14", up: "M12 19V5M5 12l7-7 7 7", down: "M12 5v14M5 12l7 7 7-7", left: "M15 18l-6-6 6-6", right: "M9 18l6-6-6-6", close: "M6 6l12 12M18 6L6 18",
     end: "M5 4l10 8-10 8zM19 5v14", plus: "M12 5v14M5 12h14",
     file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6",
   };
@@ -154,12 +163,17 @@
     scope.append(box);
     const X0 = 14;
     let w = 0, h = 0, raf = 0, onscreen = true, born = 0, hist = 30, sample = false, zoom = null, onChange = () => {};
+    let focus = null, hover = null, onSpan = () => {};             // the one channel shown alone, and the moment under the pointer
+    let hl = null;                                                 // the lanes a sentence of OpenSLA's reading speaks of, while it is pointed at
+    const mini = DROP ? el("canvas", { class: "mini", "aria-hidden": "true", hidden: true }) : null;
+    const cross = DROP ? el("div", { class: "cross", hidden: true }, el("span", {})) : null;
+    if (DROP) { scope.append(cross); $(".mon-body").after(mini); }
     let sets = { wave: [], num: [] };
     // Every visit starts the same way: the last ten seconds of the waveforms, held still on their time grid.
-    const view = { horizon: "local", kind: "wave", paused: true };
+    const view = { horizon: DROP ? "full" : "local", kind: "wave", paused: true, notes: false };
     const kind = () => (sample ? "wave" : view.kind), horizon = () => (sample ? "local" : view.horizon);
     const moving = () => !REDUCE && kind() === "wave" && horizon() === "local" && (sample || !view.paused);
-    const lanes = () => sets[kind()];
+    const lanes = () => { const all = sets[kind()]; return focus && all.includes(focus) ? [focus] : all; };
     /** The stretch of time on screen in the whole-window view, in seconds relative to T0. */
     function span() {
       if (!zoom) return [-hist * 60, 0];
@@ -176,7 +190,7 @@
     const canReplay = () => !sample && sets.wave.length > 0 && sets.wave.every((L) => L.full);
     const loaded = () => sets.wave.every((L) => L.raw);
     const localSecs = () => (sets.wave[0] ? sets.wave[0].n / sets.wave[0].fs : 10);
-    const here = () => (kind() === "wave" && horizon() === "local" ? Math.round(at) : 0);
+    const here = () => (hover != null ? Math.round(hover) : kind() === "wave" && horizon() === "local" ? Math.round(at) : 0);
     /** Where the recording begins: the first moment any channel has a sample. */
     function firstSample() {
       let first = 0;
@@ -247,16 +261,31 @@
       }
       return out.buffer.slice(0, buf.byteLength);
     }
-    /** Fetch every sample of one channel, once, and redraw when it is here. */
-    function want(L) {
-      if (!L.full || L.raw || L.loading) return;
-      L.loading = true;
-      api(L.url + "?v=2").then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error("no waveform"))))
-        .then((buf) => clear(buf, state.accessCode + "|" + L.seed))
-        .then((buf) => { L.raw = new Int16Array(buf); L.loading = false; if (lanes().includes(L)) layout(); })
-        .catch(() => { L.loading = false; L.full = null; if (lanes().includes(L)) layout(); });
+    /** The body of a response, telling how many bytes have arrived. */
+    async function readAll(res, onBytes) {
+      if (!onBytes || !res.body) return res.arrayBuffer();
+      const reader = res.body.getReader(), parts = [];
+      let size = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        parts.push(value); size += value.length; onBytes(size);
+      }
+      const out = new Uint8Array(size);
+      let pos = 0;
+      for (const part of parts) { out.set(part, pos); pos += part.length; }
+      return out.buffer;
     }
-    const wantAll = () => { if (!sample && kind() === "wave" && horizon() === "full") sets.wave.forEach(want); };
+    /** Fetch every sample of one channel, once, and redraw when it is here. */
+    function want(L, onBytes) {
+      if (!L.full || L.raw) return Promise.resolve();
+      if (!L.loading) L.loading = api(L.url + "?v=2").then((res) => (res.ok ? readAll(res, onBytes) : Promise.reject(new Error("no waveform"))))
+        .then((buf) => clear(buf, state.accessCode + "|" + L.seed))
+        .then((buf) => { L.raw = new Int16Array(buf); L.loading = null; if (lanes().includes(L)) layout(); })
+        .catch(() => { L.loading = null; L.full = null; if (lanes().includes(L)) layout(); });
+      return L.loading;
+    }
+    const wantAll = () => { if (!sample && kind() === "wave" && horizon() === "full") sets.wave.forEach((L) => want(L)); };
 
     /** One channel from every recorded sample, over [a, b] seconds. */
     function drawSamples(L, a, b, x0, wide, cy, amp) {
@@ -280,15 +309,17 @@
         ctx.globalAlpha = 1; ctx.lineWidth = 1.6; ctx.stroke();
         return;
       }
-      const cols = Math.max(1, Math.floor(wide));                   // many samples per pixel: lowest to highest in each pixel column
-      ctx.globalAlpha = 0.9; ctx.lineWidth = 1;
+      const fine = DROP ? Math.max(1, window.devicePixelRatio || 1) : 1;
+      const cols = Math.max(1, Math.floor(wide * fine));            // many samples per pixel: lowest to highest in each pixel column
+      ctx.globalAlpha = 0.9; ctx.lineWidth = 1 / fine;
       ctx.beginPath();
       for (let c = 0; c < cols; c++) {
         const j0 = i0 + Math.floor((c / cols) * (i1 - i0)), j1 = i0 + Math.floor(((c + 1) / cols) * (i1 - i0));
         let mn = 32767, mx = -32767;
         for (let i = j0; i <= j1; i++) { const v = raw[i]; if (v === f.missing) continue; if (v < mn) mn = v; if (v > mx) mx = v; }
         if (mx < mn) continue;
-        ctx.moveTo(x0 + c + 0.5, y(mx)); ctx.lineTo(x0 + c + 0.5, y(mn) + 0.8);
+        const x = x0 + (c + 0.5) / fine;
+        ctx.moveTo(x, y(mx)); ctx.lineTo(x, y(mn) + 0.8);
       }
       ctx.stroke();
       ctx.globalAlpha = 1;
@@ -363,7 +394,7 @@
       lastTick = now;
       let ended = false;
       if (local && canReplay() && (restart || at < 0)) {
-        if (!loaded()) sets.wave.forEach(want);                    // the still view stays until the samples are here
+        if (!loaded()) sets.wave.forEach((L) => want(L));                    // the still view stays until the samples are here
         else {
           if (restart) { restart = false; snap = true; at = Math.min(0, firstSample() + localSecs()); }
           if (moving()) at += dt;
@@ -407,7 +438,7 @@
         }
         if (full) {                                                // a waveform over the window, or the stretch zoomed into
           if (L.raw) drawSamples(L, a, b, x0, wide, cy, amp);
-          else if (!L.full) drawBins(L, a, b, x0, wide, cy, amp);
+          else if (!L.full || DROP) drawBins(L, a, b, x0, wide, cy, amp);
           continue;
         }
         if (rec) {
@@ -435,6 +466,12 @@
         if (endY != null && appear === 1) bead(x1, endY, L.color, live ? t : -1);
       }
       ctx.globalAlpha = 1;
+      if (hl) {
+        const half = (0.94 / list.length / 2) * h;
+        ctx.fillStyle = "rgba(10,11,14,.72)";
+        for (const L of list) if (!hl.includes(L)) ctx.fillRect(0, L.y * h - half, w, 2 * half);
+      }
+      if (DROP) drawMini(full);
       if (rec) snap = false;
       tell();
       if (ended) onChange();
@@ -444,6 +481,32 @@
       fade.addColorStop(0, "rgba(0,0,0,1)"); fade.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = fade; ctx.fillRect(0, 0, x0 + 60, h);
       ctx.globalCompositeOperation = "source-over";
+    }
+
+    /** The whole window in one strip under the traces, with the stretch on screen marked. */
+    function drawMini(full) {
+      const on = full && !sample && kind() === "wave" && sets.wave.length > 0;
+      if (mini.hidden === on) mini.hidden = !on;
+      if (!on) return;
+      const dpr = window.devicePixelRatio || 1, mw = mini.clientWidth, mh = mini.clientHeight, c = mini.getContext("2d");
+      if (mini.width !== Math.round(mw * dpr)) { mini.width = Math.round(mw * dpr); mini.height = Math.round(mh * dpr); }
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.clearRect(0, 0, mw, mh);
+      const L = lanes()[0], ov = L.overview, wide = X1() - X0, xOf = (s) => X0 + ((s + hist * 60) / (hist * 60)) * wide;
+      if (ov) {
+        let lo = Infinity, hi = -Infinity;
+        for (let i = 0; i < ov.lo.length; i++) if (ov.lo[i] != null) { if (ov.lo[i] < lo) lo = ov.lo[i]; if (ov.hi[i] > hi) hi = ov.hi[i]; }
+        const y = (v) => mh - 5 - ((v - lo) / (hi - lo || 1)) * (mh - 10);
+        c.strokeStyle = L.color; c.globalAlpha = 0.55; c.lineWidth = 1; c.beginPath();
+        for (let i = 0; i < ov.lo.length; i++) if (ov.lo[i] != null) { const x = xOf(ov.start_s + (i + 0.5) * ov.bin_s); c.moveTo(x, y(ov.hi[i])); c.lineTo(x, y(ov.lo[i]) + 0.8); }
+        c.stroke();
+      }
+      const [a, b] = span(), xa = xOf(a), xb = Math.max(xOf(b), xa + 4);
+      c.globalAlpha = 1;
+      c.fillStyle = "rgba(10,11,14,.6)";
+      c.fillRect(0, 0, xa, mh); c.fillRect(xb, 0, mw - xb, mh);
+      c.strokeStyle = "rgba(255,255,255,.75)";
+      c.strokeRect(xa + 0.5, 0.5, xb - xa - 1, mh - 1);
     }
 
     function tick(now) {
@@ -456,9 +519,29 @@
 
     /** Lay the current lanes out: a small label on each, and its number in the column on the right, level with it. */
     function relabel() {
-      const list = lanes(), n = list.length || 1, canZoom = !sample && horizon() === "full";
-      list.forEach((L, i) => { L.y = 0.03 + ((i + 0.5) / n) * 0.94; L.amp = Math.min(0.16, 0.34 / n); });
-      chans.replaceChildren(...list.map((L) => el("div", { class: "ch", style: "--y:" + L.y + ";--a:" + L.amp + ";--c:" + L.color }, L.name)));
+      const list = lanes(), n = list.length || 1;
+      if (hl) { hl = hl.filter((L) => list.includes(L)); if (!hl.length) hl = null; }
+      const canZoom = !sample && horizon() === "full";
+      list.forEach((L, i) => { L.y = 0.03 + ((i + 0.5) / n) * 0.94; L.amp = DROP && n < 3 ? 0.36 / n : Math.min(0.16, 0.34 / n); });
+      const tag = (L) => ({ class: "ch", style: "--y:" + L.y + ";--a:" + L.amp + ";--c:" + L.color });
+      chans.replaceChildren(...list.map((L) => Object.assign(!DROP || sample ? el("div", tag(L), L.name)
+        : el("button", Object.assign(tag(L), { type: "button", "aria-pressed": String(focus === L), title: focus === L ? "Show all channels" : "Show only " + L.name,
+          onclick: () => { focus = focus === L ? null : L; hover = null; relabel(); layout(); } }), L.name), { lane: L })));
+      // what OpenSLA read from a lane, beside its name: the first sentence, and all of them on hover
+      if (DROP && !sample && view.notes) for (const L of list) if (L.notes && L.notes.length) {
+        const label = [...chans.children].find((c) => c.lane === L);
+        const note = el("div", { class: "note", tabindex: "0", style: tag(L).style },
+          el("span", { class: "mark", "aria-hidden": "true" }), el("div", {}, L.notes.map((n) => el("p", {}, ...n.nodes()))));
+        note.addEventListener("pointerenter", () => mark([L]));
+        note.addEventListener("pointerleave", () => mark(null));
+        note.addEventListener("click", () => note.classList.toggle("open"));
+        note.lane = L;
+        chans.append(note);
+        const left = label ? label.offsetLeft + label.offsetWidth + 6 : 12;
+        note.style.left = left + "px";
+        note.style.maxWidth = "min(560px, calc(100% - " + (left + 10) + "px))";
+      }
+      dim();
       $("#vitals").replaceChildren(...list.filter((L) => L.big).map((L) => el("div", { class: "vital", style: "--y:" + L.y + ";--c:" + L.color },
         L.label && L.label !== L.name ? el("span", {}, L.label) : null, (L.bigNode = el("b", {}, L.big)), L.unit ? el("em", {}, L.unit) : null)));
       scope.classList.toggle("pick", canZoom);
@@ -466,8 +549,17 @@
       wantAll();
       tell(true);
     }
+    /** Bring forward the lanes a sentence speaks of (null: all of them again). */
+    function mark(list) {
+      const on = list ? lanes().filter((L) => list.includes(L)) : null;
+      hl = on && on.length ? on : null;
+      dim();
+      draw(performance.now());
+    }
+    function dim() { for (const node of chans.children) node.classList.toggle("dim", !!hl && !hl.includes(node.lane)); }
     function show(next, minutes, isSample) {
-      sets = next; hist = minutes || 30; sample = !!isSample; zoom = null;
+      hl = null;
+      sets = next; hist = minutes || 30; sample = !!isSample; zoom = null; focus = null; hover = null;
       at = 0; restart = !view.paused; snap = true;                 // still playing from the last patient: start this one over
       relabel();
       born = performance.now();
@@ -477,6 +569,8 @@
     }
     function setView(patch) {
       const was = view.paused;
+      hover = null;
+      if (patch.kind && patch.kind !== view.kind) focus = null;
       Object.assign(view, patch);
       if (was && !view.paused && at >= 0) restart = true;          // play at T0 starts the recording from its beginning
       if (view.paused) restart = false;
@@ -502,10 +596,73 @@
     }
 
     // drag across a stretch of time in the whole-window view to zoom into it; double-click to go back out
+    // with the drop area: a drag zooms in again from any zoomed view, the wheel zooms around the pointer, and the strip
+    // underneath or a sideways scroll moves the stretch that is zoomed into
+    const LEAST = 2;
+    function glide(a, b) {
+      const all = hist * 60, s = Math.max(kind() === "num" ? 180 : LEAST, b - a), was = !!zoom;
+      if (s >= all - 0.01) { if (zoom) setZoom(null); return; }
+      const from = Math.max(-all, Math.min(-s, a));
+      zoom = [from, from + s];
+      if (!was) { relabel(); onChange(); } else onSpan();
+      kick();
+    }
+    function scale(f, mid) {
+      const [a, b] = span(), m = mid == null ? (a + b) / 2 : mid, from = m - (m - a) * f;
+      glide(from, from + (b - a) * f);
+    }
+    if (DROP) {
+      const inFull = () => !sample && horizon() === "full" && lanes().length > 0;
+      const lose = () => { if (hover == null) return; hover = null; cross.hidden = true; $("#vitals").classList.toggle("zoomed", inFull() && !!zoom); tell(true); };
+      scope.addEventListener("wheel", (ev) => {
+        if (!inFull() || ev.ctrlKey) return;
+        if (Math.abs(ev.deltaY) < Math.abs(ev.deltaX)) {           // sideways: move along the recording
+          if (!zoom) return;
+          ev.preventDefault();
+          const [a, b] = span(), d = (ev.deltaX / (X1() - X0)) * (b - a);
+          return glide(a + d, b + d);
+        }
+        if (ev.deltaY > 0 && !zoom) return;                       // nothing further out: let the page scroll
+        ev.preventDefault();
+        scale(Math.exp(Math.max(-0.5, Math.min(0.5, ev.deltaY * 0.0022))), timeAt(ev.clientX - scope.getBoundingClientRect().left));
+      }, { passive: false });
+      scope.addEventListener("pointermove", (ev) => {
+        if (!inFull() || drag || ev.pointerType === "touch") return lose();
+        const x = ev.clientX - scope.getBoundingClientRect().left;
+        if (x < X0 || x > X1()) return lose();
+        hover = Math.min(0, timeAt(x));
+        cross.hidden = false;
+        cross.style.left = x + "px";
+        cross.classList.toggle("flip", x > w - 80);
+        cross.firstChild.textContent = clock(hover);
+        $("#vitals").classList.add("zoomed");                     // the numbers are those of the moment under the pointer, not of T0
+        tell();
+      });
+      scope.addEventListener("pointerleave", lose);
+      let grab = null;
+      const moment = (ev) => { const r = mini.getBoundingClientRect(); return -hist * 60 + Math.min(1, Math.max(0, (ev.clientX - r.left - X0) / (X1() - X0))) * hist * 60; };
+      mini.addEventListener("pointerdown", (ev) => {
+        const s = moment(ev), [a, b] = span();
+        mini.setPointerCapture(ev.pointerId);
+        grab = zoom && s >= a && s <= b ? { move: s - a, len: b - a } : { from: s };
+        ev.preventDefault();
+      });
+      mini.addEventListener("pointermove", (ev) => {
+        if (!grab) return;
+        const s = moment(ev);
+        if (grab.len) glide(s - grab.move, s - grab.move + grab.len);
+        else if (Math.abs(s - grab.from) > 5) glide(Math.min(s, grab.from), Math.max(s, grab.from));
+      });
+      const letGo = () => { grab = null; };
+      mini.addEventListener("pointerup", letGo);
+      mini.addEventListener("pointercancel", letGo);
+    }
+
     let drag = null;
     const timeAt = (x) => { const [a, b] = span(); return a + ((Math.min(X1(), Math.max(X0, x)) - X0) / (X1() - X0)) * (b - a); };
     scope.addEventListener("pointerdown", (ev) => {
       if (sample || horizon() !== "full" || ev.button !== 0) return;
+      if (DROP && ev.target.closest(".ch, .note")) return;
       drag = { left: scope.getBoundingClientRect().left };
       drag.x = ev.clientX - drag.left;
       scope.setPointerCapture(ev.pointerId);
@@ -523,7 +680,8 @@
       drag = null; box.hidden = true;
       if (hi - lo < 8) return;
       const a = timeAt(lo), b = timeAt(hi);
-      if (b - a >= 0.5) setZoom([a, b]);
+      if (DROP) glide(a, b);                                       // never closer than two seconds (three minutes for numbers)
+      else if (b - a >= 0.5) setZoom([a, b]);
     };
     scope.addEventListener("pointerup", drop);
     scope.addEventListener("pointercancel", () => { drag = null; box.hidden = true; });
@@ -532,7 +690,7 @@
     new ResizeObserver(() => { layout(); kick(); }).observe(scope);
     new IntersectionObserver((entries) => { onscreen = entries[0].isIntersecting; if (onscreen) kick(); }).observe(scope);
     document.addEventListener("visibilitychange", kick);
-    return { show, setView, toEnd, view, clock, get zoom() { return zoom && span(); }, resetZoom() { setZoom(null); },
+    return { show, setView, toEnd, view, clock, want, scale, mark, set onSpan(fn) { onSpan = fn; }, get zoom() { return zoom && span(); }, resetZoom() { setZoom(null); },
       get time() { return here(); }, get replaying() { return canReplay() && (restart || at < 0); },
       set onChange(fn) { onChange = fn; }, set onTime(fn) { onTime = fn; } };
   })();
@@ -578,7 +736,7 @@
         big = num("SBP") + "/" + num("DBP"); unit = "mmHg"; numLabel = name; used.add("SBP").add("DBP");
         bigAt = (m) => numAt("SBP", m) + "/" + numAt("DBP", m);
       }
-      wave.push({ name: label, label: numLabel, big, bigAt, unit: big ? unit : "", color: TONE[tone], loop: loopOf(wv.strip.values), flat: loopOf(wv.strip.values, true),
+      wave.push({ name: label, code: name, tone, label: numLabel, big, bigAt, unit: big ? unit : "", color: TONE[tone], loop: loopOf(wv.strip.values), flat: loopOf(wv.strip.values, true),
         n: wv.strip.values.length, fs: wv.strip.fs, phase: 0, overview: wv.overview || null,
         full: wv.full || null, seed: k.case_id + "|" + name, url: "/api/wave/" + encodeURIComponent(k.case_id) + "/" + encodeURIComponent(name) });
     }
@@ -587,7 +745,8 @@
     const tone = (name) => (name === "HR" ? TONE.ecg : name === "SpO2" ? TONE.pleth : name === "RR" ? TONE.resp : /BP|MAP|CVP|PAP/.test(name) ? TONE.press : TONE.trend);
     const lane = (name, label, series, big, unit) => {
       taken.add(name);
-      if (numeric.length < (small ? 4 : 6) && series.some((s) => s.length)) numeric.push({ name: label, label, big, unit, color: tone(name), series });
+      if (numeric.length < (small ? 4 : 6) && series.some((s) => s.length)) numeric.push({ name: label, label, big, unit, color: tone(name), series,
+        bigAt: (m) => series.map((pts) => { let best = null; for (const q of pts) if (q[0] <= m + 1e-6 && (!best || q[0] >= best[0])) best = q; return best ? fmtV(best[1]) : "--"; }).join("/") });
     };
     for (const name of ["HR", "SpO2", "RR"]) if (nums[name]) lane(name, name, [points(name)], num(name), UNITS[name] || "");
     if (nums.SBP && nums.DBP) { lane("SBP", "BP", [points("SBP"), points("DBP")], num("SBP") + "/" + num("DBP"), "mmHg"); taken.add("DBP"); }
@@ -601,6 +760,80 @@
       tiles.push([name.replace(/_/g, " "), num(name), UNITS[name] || "", (m) => numAt(name, m)]);
     }
     return { wave, num: numeric, tiles, series: Object.keys(nums).length };
+  }
+
+  // ---------- OpenSLA's reading of the signals: its sentences, each tied to the lanes it speaks of ----------
+  const SAYS = {
+    HR: /\bheart rate\b|\bHR\b|tachycard|bradycard|pulse rate/i,
+    SpO2: /\bSpO2\b|oxygen saturation|desaturat/i,
+    RR: /respiratory rate|\bRR\b|tachypn|bradypn|breathing rate/i,
+    BP: /\b[SD]BP\b|\bMAP\b|systolic|diastolic|blood pressure|mean arterial|hypotens|hypertens/i,
+    MAP: /\bMAP\b|mean arterial/i,
+    Perf: /perfusion|\bPerf\b/i,
+  };
+  const ANY_LEAD = /\blead\s+(i{1,3}|v\d?|av[rlf])\b/i;
+  const esc = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const leadOf = (code) => new RegExp("\\blead\\s+" + esc(code) + "\\b|\\b" + esc(code) + "\\b", code.length > 1 ? "i" : "");
+  /** Does a sentence speak of this waveform lane? */
+  function waveSays(L, text, all) {
+    if (L.tone === "ecg") {
+      if (L.label === "HR" && SAYS.HR.test(text)) return true;
+      if (ANY_LEAD.test(text)) return leadOf(L.code).test(text);   // a lead by name: only that lead's lane
+      return /\becg\b/i.test(text) && all.find((o) => o.tone === "ecg") === L;
+    }
+    if (L.tone === "pleth") return /pleth/i.test(text) || SAYS.SpO2.test(text) || SAYS.Perf.test(text);
+    if (L.tone === "resp") return /\bresp/i.test(text) || SAYS.RR.test(text);
+    return /arterial|\bABP\b|\bART\b/i.test(text) || SAYS.BP.test(text);
+  }
+  /** Does a sentence speak of this numeric lane? */
+  const numSays = (L, text) => (SAYS[L.name] || new RegExp("\\b" + esc(L.name) + "\\b", "i")).test(text);
+
+  /** The sentence as text and marks: each number OpenSLA wrote that was checked against the recording carries a tick
+      (or a cross), and the recorded value on hover. */
+  function marked(text, checks, codes) {
+    const spans = [], seen = new Set();
+    for (const c of checks) {
+      const v = Number(c.caption_value), key = c.quantity + "|" + v;
+      // the quantity is named in the sentence, or it is the waveform the sentence is about
+      const named = new RegExp("\\b" + esc(c.quantity) + "\\b", "i").test(text) || (c.kind === "waveform" && codes.has(String(c.quantity).toUpperCase()));
+      if (seen.has(key) || !Number.isFinite(v) || !named) continue;
+      const forms = Number.isInteger(v) ? [v.toFixed(1), String(v)] : [String(v), v.toFixed(1), v.toFixed(2)];
+      const re = new RegExp("(?<![\\d.])(" + forms.map(esc).join("|") + ")(?!\\.?\\d)", "g");
+      for (let m; (m = re.exec(text));) {
+        if (spans.some((x) => m.index < x.end && x.start < m.index + m[0].length)) continue;
+        spans.push({ start: m.index, end: m.index + m[0].length, c });
+        seen.add(key);
+        break;
+      }
+    }
+    spans.sort((a, b) => a.start - b.start);
+    return () => {
+      const out = [];
+      let at = 0;
+      for (const { start, end, c } of spans) {
+        const ok = c.status === "match", unit = c.unit ? " " + c.unit : "";
+        out.push(text.slice(at, start), el("mark", { class: ok ? "ok" : "off", title: (ok ? "Matches the recording: " : "The recording shows ") + fmtV(Number(c.record_value)) + unit },
+          text.slice(start, end), icon(ok ? "check" : "cross")));
+        at = end;
+      }
+      out.push(text.slice(at));
+      return out;
+    };
+  }
+  /** What OpenSLA read from the signals of a decision point, sentence by sentence. Each lane gets the sentences that speak
+      of it in `notes`, the most telling first. */
+  function readingOf(k, mon) {
+    const cap = (k.sla && k.sla.caption) || {}, parts = cap.sections || {};
+    const checks = ((cap.number_checks || {}).items || []).filter((c) => c.caption_value != null && (c.status === "match" || c.record_value != null));
+    const items = [];
+    for (const part of ["WAVEFORM", "NUMERIC", "TEMPORAL"]) for (const text of parts[part] || []) {
+      const wave = mon.wave.filter((L) => waveSays(L, text, mon.wave)), num = mon.num.filter((L) => numSays(L, text));
+      items.push({ part, text, dull: DULL.test(text), wave, num, nodes: marked(text, checks, new Set(wave.map((L) => L.code.toUpperCase()))) });
+    }
+    const rank = (it, wavy) => (it.dull ? 2 : 0) + ((it.part === "WAVEFORM") === wavy ? 0 : 1);
+    for (const L of mon.wave) L.notes = items.filter((it) => it.wave.includes(L)).sort((a, b) => rank(a, true) - rank(b, true));
+    for (const L of mon.num) L.notes = items.filter((it) => it.num.includes(L)).sort((a, b) => rank(a, false) - rank(b, false));
+    return { items };
   }
 
   /** A synthetic monitor for the moment before a real record is on screen. Formula-made, no patient. */
@@ -820,10 +1053,12 @@
     $("#nav-cases").hidden = false;
     $("#cases").hidden = false;
     renderCases();
+    if (DROP) return intake.open();
     selectCase(start.case_id);
   }
 
   function showGate(rejected) {
+    if (DROP) { state.kase = null; intake.shut(); }
     showSample();
     $("#side").replaceChildren(el("div", { class: "side-head" }, el("span", { class: "label" }, "Patients")));
     // the prompt, its field and its button sit together in the middle of the pane, where the eye already is
@@ -837,6 +1072,7 @@
     input.focus();                                               // also brings the field into view where the pane sits below the window
   }
   function showOffline() {
+    if (DROP) { state.kase = null; intake.shut(); }
     showSample();
     agent.still("Offline", "The demo backend is not reachable.");
     $("#agent-base").hidden = true;
@@ -844,22 +1080,57 @@
   }
 
   // ---------- one decision point in the window ----------
-  async function selectCase(id) {
-    if (state.abort) state.abort.abort();
-    Object.assign(state, { caseId: id, showAll: false, chat: [], busy: false });
-    history.replaceState(null, "", "#" + id);
-    renderSide();
+  /** With the drop area, `bring` says whether the signals come too: a click on a patient opens the profile only, a patient
+      dropped on the monitor brings the signals as well. Moving between the decision points of the patient on screen keeps
+      what is there. */
+  async function selectCase(id, bring) {
+    const c = state.cases.get(id), was = state.caseId ? state.cases.get(state.caseId).visit_id : "";
+    const same = DROP && was === c.visit_id;                      // the patient on screen
+    const signals = DROP && (bring === undefined ? same && state.signals : bring);
+    const keep = DROP && state.caseId === id && !!state.kase;     // the same decision point: the conversation goes on
+    const pull = signals && !(same && state.signals);           // signals that are not on screen yet are brought in
+    if (!keep && state.abort) state.abort.abort();
+    Object.assign(state, { caseId: id, showAll: false }, keep ? {} : { chat: [], busy: false });
+    if (!DROP) {
+      history.replaceState(null, "", "#" + id);
+      renderSide();
+    } else {
+      if (!same) Object.assign(state, { kase: null, mon: null, signals: false, processed: "", proc: null, mode: "" });
+      if (!keep) { agent.clear(); $("#replay").hidden = true; }
+      if (pull || !signals) lamps.empty();
+      intake.chosen(c);
+      if (pull) intake.loading(c);
+      else if (!signals) intake.empty();
+    }
     markCurrent();
+    let ready = null;
     try {
       const kase = await getJson("/api/case/" + encodeURIComponent(id));
       if (state.caseId !== id) return;
+      if (pull) {                                                  // the signals are brought in before the monitor opens
+        ready = monitorOf(kase);
+        await intake.load(ready);
+        if (state.caseId !== id) return;
+      }
       state.kase = kase;
     } catch (e) {
       if (e.code === 401) return showGate(true);
+      if (DROP) return intake.failed();
       agent.still("Error", "This decision point could not be loaded.");
       return;
     }
-    renderMonitor();
+    if (DROP) {
+      state.signals = signals;
+      if (!signals) {                                              // the profile only: the monitor stays empty
+        state.mon = null;
+        renderAsk();
+        if (state.drawer) renderDrawer();
+        return;
+      }
+      intake.shut();
+    }
+    renderMonitor(ready);
+    if (ready) intake.reveal();
     renderAsk();
     if (state.drawer) renderDrawer();
   }
@@ -867,12 +1138,19 @@
   const visitOf = (k) => state.visits.find((v) => v.visit_id === k.visit_id);
   const datasetOf = (id) => state.manifest.axes.dataset.find((d) => d.id === id);
 
-  function renderMonitor() {
-    const k = state.kase, mon = monitorOf(k);
+  function renderMonitor(ready) {
+    const k = state.kase, mon = ready || monitorOf(k);
     state.mon = mon;
+    if (DROP) state.reading = state.processed === k.visit_id ? readingOf(k, mon) : null;
     scene.show({ wave: mon.wave, num: mon.num }, k.setting.history_min);
     renderTools();
     lamps.show(k);
+    if (DROP) {                                                    // the chat is left as it is; the demo needs OpenSLA's output
+      $("#replay").hidden = state.processed !== k.visit_id;
+      $("#replay").textContent = state.mode === "demo" ? "Replay demo" : "Play demo";
+      if (state.mode === "demo") agent.play(k, mon);
+      return;
+    }
     $("#replay").hidden = false;
     $("#replay").textContent = state.mode === "demo" ? "Replay demo" : "Play demo";
     if (state.mode === "demo") return agent.play(k, mon);
@@ -887,24 +1165,111 @@
       el("button", { type: "button", "aria-pressed": String(v[key] === id), onclick: () => { scene.setView({ [key]: id }); renderTools(); } }, label)));
     // zoomed in: the way back out comes first and stands out
     const back = scene.zoom ? el("button", { class: "chip back", type: "button", onclick: () => scene.resetZoom() }, icon("left"), "Back") : null;
+    if (DROP && back) back.lastChild.data = "Reset";
     $("#mon-views").replaceChildren(...[back, seg("horizon", [["local", "Local"], ["full", "Full horizon"]]), seg("kind", [["wave", "Waveform"], ["num", "Numeric"]])].filter(Boolean));
     if (v.kind === "wave" && v.horizon === "local" && !REDUCE) tools.push(
       el("button", { class: "chip icon lit", type: "button", "aria-label": v.paused ? "Play" : "Pause", title: v.paused ? "Play" : "Pause",
         onclick: () => { scene.setView({ paused: !v.paused }); renderTools(); } }, icon(v.paused ? "play" : "pause")));
     if (v.kind === "wave" && v.horizon === "local" && scene.replaying) tools.push(                 // out of the playback, back to T0
       el("button", { class: "chip", type: "button", title: "Go to T0", onclick: () => scene.toEnd() }, icon("end"), "T0"));
-    if (scene.zoom) tools.push(el("span", { class: "stepno" }, scene.clock(scene.zoom[0]) + " to " + scene.clock(scene.zoom[1])));
+    if (scene.zoom) tools.push(el("span", { class: "stepno", id: "zoomed-to" }, zoomText()));
+    if (DROP && v.horizon === "full") tools.push(
+      el("button", { class: "chip icon", type: "button", "aria-label": "Zoom out", title: "Zoom out", disabled: !scene.zoom, onclick: () => scene.scale(2) }, icon("minus")),
+      el("button", { class: "chip icon", type: "button", "aria-label": "Zoom in", title: "Zoom in", onclick: () => scene.scale(0.5) }, icon("plus")));
     if (visit.steps.length > 1) tools.push(
       el("span", { class: "stepno", title: "Decision points in this visit" }, (i + 1) + " / " + visit.steps.length),
       el("button", { class: "chip icon", type: "button", "aria-label": "Earlier decision point", disabled: i === 0, onclick: () => selectCase(visit.steps[i - 1].case_id) }, icon("left")),
       el("button", { class: "chip icon", type: "button", "aria-label": "Later decision point", disabled: i === visit.steps.length - 1, onclick: () => selectCase(visit.steps[i + 1].case_id) }, icon("right")));
     tools.push(el("button", { class: "chip lit", type: "button", onclick: openDrawer }, icon("file"), "Record"));
+    if (DROP && state.processed === k.visit_id) {
+      if (state.reading && state.reading.items.length) tools.push(
+        el("button", { class: "chip", type: "button", "aria-pressed": String(!!v.notes), title: v.notes ? "Hide OpenSLA's notes" : "Show OpenSLA's notes",
+          onclick: () => { scene.setView({ notes: !v.notes }); renderTools(); } }, "Notes"));
+    } else if (DROP) tools.push(state.proc && state.proc.visit === k.visit_id ? state.proc.node
+      : el("button", { class: "chip sla", type: "button", onclick: processSignals }, el("span", { class: "mark", "aria-hidden": "true" }), "Process by OpenSLA"));
     $("#mon-tools").replaceChildren(...tools);
     renderParams();
   }
+  /** OpenSLA's output for these signals was computed in advance; the progress paces its arrival on the page. Once it is
+      done, its notes are on the signals and OpenSLA can be added to the chat. */
+  async function processSignals() {
+    const fill = el("b", {}), mine = { visit: state.kase.visit_id };
+    mine.node = el("span", { class: "chip sla busy", role: "progressbar", "aria-label": "Processing by OpenSLA" },
+      el("span", { class: "mark", "aria-hidden": "true" }), "Processing", el("i", {}, fill));
+    state.proc = mine;
+    renderTools();
+    const ms = REDUCE ? 0 : 2400;
+    requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.transitionDuration = ms + "ms"; fill.style.width = "100%"; }));
+    await sleep(ms + 150);
+    if (state.proc !== mine || !state.kase || !state.mon) return;   // another patient was opened meanwhile
+    Object.assign(state, { proc: null, processed: mine.visit });
+    state.add.sla = true;
+    state.reading = readingOf(state.kase, state.mon);
+    scene.setView({ notes: true });
+    renderTools();
+    renderAsk();
+    $("#replay").hidden = false;
+  }
+  const zoomText = () => scene.clock(scene.zoom[0]) + " to " + (DROP && scene.zoom[1] > -0.5 ? "T0" : scene.clock(scene.zoom[1]));
+  scene.onSpan = () => { const node = $("#zoomed-to"); if (node && scene.zoom) node.textContent = zoomText(); };
   /** The last row of the monitor: the actions OpenSLA predicts, dark until the chat speaks of them. An action that
       lights up carries a check if it is among those recorded after T0; what was recorded shows once the row is lit. */
-  const lamps = (() => {
+  const lamps = DROP ? (() => {
+    /* With the drop area, once the signals are on the monitor: a board under the window with the treatments recorded in
+       the action window after T0, dark. Only the chat's answers light it: an answer that speaks of what is done next turns
+       the recorded treatments it names green, with a check, and an answer about something else leaves the board as it
+       is. OpenSLA's own prediction (the demo) does not count. "Show all" adds every other treatment, which an answer that
+       names it lights without the check. */
+    const box = el("section", { class: "board", "aria-label": "Actions", hidden: true });
+    $("#window").after(box);
+    const wordOf = (id) => new RegExp((ACTIONS[id] || [0, id.replace(/_/g, "[ _-]")])[1], "i");
+    let items = [], none = null, k = null, wide = false, said = { id: "", ids: [], none: false };
+    function draw() {
+      const acts = k.recorded.actions || [], kinds = k.sla.categories.filter((c) => c.need_type !== "diagnostic").map((c) => c.id);
+      const took = new Set((k.recorded.categories || []).concat(acts.map((a) => a.category)).filter((id) => kinds.includes(id)));
+      items = kinds.slice().sort((a, b) => pretty(a).localeCompare(pretty(b)))
+        .map((id) => ({ id, node: el("span", { class: "lamp" + (took.has(id) ? " hit" : "") }, pretty(id)) }));
+      none = took.size ? null : { node: el("span", { class: "lamp hit" }, "No action") };
+      const win = k.setting.action_window_min;
+      const row = (label, nodes) => el("div", { class: "brow" }, el("span", {}, label), el("div", {}, nodes));
+      box.replaceChildren(...[
+        el("div", { class: "board-top" }, el("b", {}, "Actions"),
+          el("button", { class: "linkbtn", type: "button", "aria-expanded": String(wide), onclick: () => { wide = !wide; draw(); } }, wide ? "Show fewer" : "Show all")),
+        row(win ? "Recorded in the next " + Math.round(win) + " min" : "Recorded after T0", none ? none.node : items.filter((it) => took.has(it.id)).map((it) => it.node)),
+        wide ? row("Not recorded", items.filter((it) => !took.has(it.id)).map((it) => it.node)) : null].filter(Boolean));
+      apply();
+      box.hidden = false;
+    }
+    function apply() {
+      const ok = !!k && said.id === k.case_id;
+      for (const it of items) it.node.classList.toggle("on", ok && said.ids.includes(it.id));
+      if (none) none.node.classList.toggle("on", ok && said.none);
+    }
+    function show(kase) {
+      if (k && k.case_id === kase.case_id) return;
+      k = kase;
+      draw();
+    }
+    /** No signals on the monitor yet: the board is there, with nothing on it. */
+    function empty() {
+      k = null; items = []; none = null;
+      box.replaceChildren(el("div", { class: "board-top" }, el("b", {}, "Actions")),
+        el("div", { class: "brow" }, el("span", {}, "Recorded after T0"), el("div", {}, el("span", { class: "blank" }, "--"))));
+      box.hidden = false;
+    }
+    /** An answer from the chat, as it streams in. What it names is kept for its decision point, also while the board is hidden. */
+    function read(text) {
+      const kase = state.kase;
+      if (!kase) return;
+      const from = text.search(ABOUT_NEXT);
+      if (from < 0) return;
+      const rest = text.slice(from);
+      const ids = kase.sla.categories.filter((c) => c.need_type !== "diagnostic" && wordOf(c.id).test(rest)).map((c) => c.id);
+      said = { id: kase.case_id, ids, none: !ids.length && NO_ACTION.test(text) };
+      apply();
+    }
+    return { show, empty, read, all() {}, reset() {}, clear() { said = { id: "", ids: [], none: false }; apply(); }, hide() { k = null; box.hidden = true; } };
+  })() : (() => {
     const box = $("#actions");
     let pills = [];
     function show(k) {
@@ -938,12 +1303,223 @@
       const yesno = pills.filter((p) => !p.id && (p.need ? said.length > 0 : NO_ACTION.test(text)));
       light(yesno.concat(said));
     }
-    return { show, reset, read, all() { light(pills); }, hide() { box.hidden = true; } };
+    return { show, reset, clear: reset, read, all() { light(pills); }, hide() { box.hidden = true; } };
   })();
+
+  /** The way in, with the drop area: the patients as files in the left pane, an empty monitor in the middle, the chat on
+      the right. A click on a file opens the patient's profile in the left pane; a file dropped on the monitor brings the
+      patient's signals as well, fetched channel by channel. */
+  const intake = DROP ? (() => {
+    const zone = el("div", { class: "zone" }), side = $("#side"), mon = $(".monitor");
+    mon.append(zone);
+    const title = $(".win-title"), plain = title.textContent;
+    const body = document.body.classList;
+    let noteTimer = 0, current = "";                             // the patient whose profile was opened last
+
+    const place = (v) => { const d = describe(v.steps[0].summary); return d.kv.chief_complaint ? d.what : d.where || d.what || d.who; };
+    const channelNames = (c) => { const n = (c.waveforms || []).slice().sort((a, b) => order(a) - order(b)).map((x) => (WAVES[x] || [x])[0]); return n.slice(0, 3).join(", ") + (n.length > 3 ? " +" + (n.length - 3) : ""); };
+    const order = (x) => { const i = WAVE_ORDER.indexOf(x); return i < 0 ? 99 : i; };
+    const onScreen = () => (state.caseId ? state.cases.get(state.caseId).visit_id : "");
+
+    /** The last seconds of two of the patient's own waveforms, as the picture on the file. */
+    function picture(canvas, k) {
+      const list = monitorOf(k).wave.slice(0, 2), dpr = window.devicePixelRatio || 1, cw = canvas.clientWidth, ch = canvas.clientHeight, c = canvas.getContext("2d");
+      if (!cw || !list.length) return;
+      canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      list.forEach((L, j) => {
+        const n = Math.min(L.n, Math.round(L.fs * 5)), from = L.n - n, cy = ch * (j + 0.5) / list.length, amp = ch * 0.34 / list.length;
+        let pen = false;
+        c.strokeStyle = L.color; c.lineWidth = 1.2; c.lineJoin = "round"; c.beginPath();
+        for (let i = 0; i < n; i++) {
+          const val = L.flat[from + i];
+          if (val !== val) { pen = false; continue; }
+          const x = (i / n) * cw, y = cy - val * amp;
+          if (pen) c.lineTo(x, y); else { c.moveTo(x, y); pen = true; }
+        }
+        c.stroke();
+      });
+    }
+
+    /** A click on a file in the list opens the profile; the signals stay where they are. */
+    function choose(v) {
+      if (onScreen() === v.visit_id) return profile(v);
+      selectCase(v.steps[0].case_id, false);
+    }
+    /** A file dropped on the monitor: the patient's signals, at the decision point on screen if it is this patient's. */
+    function bring(v) {
+      if (onScreen() === v.visit_id && (state.signals || body.contains("loading"))) return;
+      selectCase(onScreen() === v.visit_id ? state.caseId : v.steps[0].case_id, true);
+    }
+
+    function fileCard(v, inProfile) {
+      const c = v.steps[0], canvas = el("canvas", { "aria-hidden": "true" });
+      const node = el("button", { class: "fcard", type: "button", "data-visit": v.visit_id, "aria-label": (inProfile ? "Bring the signals of " : "Open ") + v.name },
+        el("span", { class: "fpic" }, canvas), el("span", { class: "fname" }, icon("file"), v.name), el("span", { class: "fsub" }, place(v)), el("span", { class: "fsub fch" }, channelNames(c)));
+      if (!personas.has(v.visit_id)) personas.set(v.visit_id, getJson("/api/case/" + encodeURIComponent(c.case_id)));
+      personas.get(v.visit_id).then((k) => picture(canvas, k)).catch(() => personas.delete(v.visit_id));
+      let g = null, down = null, dragged = false;
+      const over = (ev) => { const r = mon.getBoundingClientRect(); return ev.clientX > r.left && ev.clientX < r.right && ev.clientY > r.top && ev.clientY < r.bottom; };
+      const end = () => { if (g) g.remove(); g = null; down = null; node.classList.remove("lifted"); zone.classList.remove("over", "wait"); mon.classList.remove("over"); };
+      node.addEventListener("pointerdown", (ev) => {
+        if (ev.pointerType === "touch" || ev.button !== 0) return;   // on a touch screen a tap opens the file, so that the list can still be scrolled
+        const r = node.getBoundingClientRect();
+        down = { x: ev.clientX, y: ev.clientY, dx: ev.clientX - r.left, dy: ev.clientY - r.top, w: r.width };
+        dragged = false;
+        node.setPointerCapture(ev.pointerId);
+      });
+      node.addEventListener("pointermove", (ev) => {
+        if (!down) return;
+        if (!g) {
+          if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) < 6) return;
+          dragged = true;
+          g = ghostOf(node, down.w);
+          node.classList.add("lifted");
+          zone.classList.add("wait");
+        }
+        g.style.transform = "translate(" + (ev.clientX - down.dx) + "px," + (ev.clientY - down.dy) + "px) rotate(-2deg)";
+        const hit = over(ev);
+        zone.classList.toggle("over", hit);
+        mon.classList.toggle("over", hit);
+      });
+      node.addEventListener("pointerup", (ev) => { const hit = !!g && over(ev); end(); if (hit) bring(v); });
+      node.addEventListener("pointercancel", end);
+      node.addEventListener("click", (ev) => {
+        if (dragged) { dragged = false; return; }
+        if (!inProfile) return choose(v);
+        if (onScreen() === v.visit_id && state.signals) return;
+        if (REDUCE || ev.detail === 0) return bring(v);            // from the keyboard
+        fly(node, () => bring(v));
+      });
+      return node;
+    }
+    function ghostOf(node, width) {
+      const g = node.cloneNode(true), from = node.querySelector("canvas"), to = g.querySelector("canvas");
+      to.width = from.width; to.height = from.height;
+      if (from.width && from.height) to.getContext("2d").drawImage(from, 0, 0);
+      g.className = "fcard fghost";
+      g.removeAttribute("aria-label"); g.setAttribute("aria-hidden", "true"); g.tabIndex = -1;
+      g.style.width = width + "px";
+      document.body.append(g);
+      return g;
+    }
+    /** A clicked file makes the same way onto the monitor by itself. */
+    function fly(node, then) {
+      const r = node.getBoundingClientRect(), z = mon.getBoundingClientRect(), g = ghostOf(node, r.width);
+      const to = "translate(" + (z.left + z.width / 2 - r.width / 2) + "px," + (z.top + z.height / 2 - r.height / 2) + "px)";
+      g.style.transform = "translate(" + r.left + "px," + r.top + "px)";
+      zone.classList.add("over");
+      let done = false;
+      const finish = () => { if (done) return; done = true; g.remove(); zone.classList.remove("over"); then(); };
+      const a = g.animate([{ transform: g.style.transform, opacity: 1 }, { transform: to + " scale(.95)", opacity: 1, offset: 0.8 }, { transform: to + " scale(.6)", opacity: 0 }],
+        { duration: 460, easing: "cubic-bezier(.2,.7,.2,1)" });
+      a.onfinish = finish;
+      setTimeout(finish, 700);                                     // also where animations are paused, as in a page in the background
+    }
+
+    /** The left pane: every patient, or the profile of one. */
+    function list() {
+      side.replaceChildren(el("div", { class: "files-top" }, icon("folder"), el("b", {}, "Patients"), el("span", {}, String(state.visits.length))),
+        el("div", { class: "files-grid" }, state.visits.map((v) => fileCard(v, false))));
+      mark();
+    }
+    function profile(v) {
+      current = v.visit_id;
+      const into = el("div", { class: "side-profile" }, el("p", {}, "Loading"));
+      side.replaceChildren(el("div", { class: "files-top" }, el("button", { class: "win-back", type: "button", onclick: list }, icon("left"), "Patients")),
+        el("div", { class: "files-grid" }, fileCard(v, true), into));
+      persona(v, into);
+      mark();
+    }
+    function mark() {
+      for (const node of side.querySelectorAll(".fcard")) node.setAttribute("aria-current", String(node.dataset.visit === onScreen()));
+    }
+
+    /** The monitor with no signals on it: an empty screen and blank readings, with `inner` in the middle. */
+    function screen(top, inner) {
+      zone.replaceChildren(el("div", { class: "zone-top" }, top),
+        el("div", { class: "zone-body" }, el("div", { class: "zone-scope" }, inner),
+          el("div", { class: "zone-vitals", "aria-hidden": "true" }, ["HR", "SpO2", "RR"].map((x) => el("div", { class: "zone-vital" }, el("span", {}, x), el("b", {}, "--"))))));
+    }
+    function empty(note) {
+      body.remove("loading");
+      body.add("picking");
+      zone.className = "zone";
+      const touch = window.matchMedia("(hover: none)").matches;
+      screen(state.caseId ? "No signal" : "No patient", el("div", { class: "zone-in" }, icon("inbox"),
+        el("strong", {}, !touch ? "Drop a patient here" : state.caseId ? "Tap the file to bring in the signals" : "Choose a patient"),
+        el("span", { class: "zone-note", role: "status" }, note || "")));
+    }
+    /** No patient: the list, an empty monitor, and a chat that waits for a patient. */
+    function open(note) {
+      if (state.abort) state.abort.abort();
+      Object.assign(state, { caseId: null, kase: null, mon: null, chat: [], busy: false, mode: "", signals: false, processed: "", proc: null });
+      current = "";
+      agent.clear();
+      $("#agent-base").hidden = true;
+      $("#replay").hidden = true;
+      $("#ask").replaceChildren(el("form", { class: "composer off", onsubmit: (ev) => ev.preventDefault() },
+        el("textarea", { rows: "1", placeholder: "Please select a case", "aria-label": "Your question", disabled: true }),
+        el("div", { class: "composer-row" }, el("span", {}), el("button", { class: "send", type: "button", "aria-label": "Send", disabled: true }, icon("up")))));
+      title.textContent = plain;
+      empty(typeof note === "string" ? note : "");
+      lamps.empty();
+      list();
+      markCurrent();
+    }
+    /** A patient was opened: the name in the title bar, and the profile in the left pane when the patient is new there. */
+    function chosen(c) {
+      const v = state.visits.find((x) => x.visit_id === c.visit_id);
+      title.textContent = v.name;
+      if (current !== v.visit_id) profile(v); else mark();
+    }
+    /** Signals are on their way: the monitor shows each channel as it arrives. */
+    function loading(c) {
+      const v = state.visits.find((x) => x.visit_id === c.visit_id);
+      body.remove("picking");
+      body.add("loading");
+      zone.className = "zone busy";
+      screen("Loading signals", el("div", { class: "zone-in" }, el("strong", {}, v.name), el("span", { class: "zone-sub" }, place(v)), el("div", { class: "zlanes" })));
+    }
+    async function load(m) {
+      const box = zone.querySelector(".zlanes"), started = performance.now();
+      await Promise.all(m.wave.map((L) => {
+        const fill = el("b", {}), row = el("div", { class: "zlane", style: "--c:" + L.color }, el("span", {}, L.name), el("i", {}, fill)), whole = L.full ? L.full.n * 2 : 1;
+        box.append(row);
+        return scene.want(L, (bytes) => { fill.style.width = Math.min(100, Math.round((bytes / whole) * 100)) + "%"; })
+          .then(() => { fill.style.width = "100%"; row.classList.add("done"); });
+      }));
+      if (!REDUCE) await sleep(Math.max(250, 700 - (performance.now() - started)));     // long enough to be seen when everything is already here
+    }
+    function failed() { open("This patient could not be loaded. Try again."); }
+    /** Nothing in the way of the monitor. */
+    function shut() { body.remove("picking", "loading"); }
+    function reveal() {
+      if (REDUCE) return;
+      const node = $("#traces");
+      node.classList.remove("sweep");
+      void node.offsetWidth;
+      node.classList.add("sweep");
+    }
+
+    // a file from the visitor's own computer: say what can be opened, and keep the browser from leaving the page
+    const own = (ev) => [...((ev.dataTransfer || {}).types || [])].includes("Files");
+    document.addEventListener("dragover", (ev) => { if (own(ev)) ev.preventDefault(); });
+    document.addEventListener("drop", (ev) => {
+      if (!own(ev)) return;
+      ev.preventDefault();
+      const note = zone.querySelector(".zone-note");
+      if (!note) return;
+      note.textContent = "Only the patients on this page can be opened.";
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => { note.textContent = ""; }, 4000);
+    });
+    return { open, chosen, empty, loading, load, failed, shut, reveal, mark };
+  })() : null;
 
   /** The vital signs without a wave, as of the moment the monitor is showing. */
   function renderParams() {
-    const sec = scene.time, tiles = scene.view.kind === "wave" ? state.mon.tiles : [];
+    const sec = scene.time, tiles = state.mon && scene.view.kind === "wave" ? state.mon.tiles : [];
     $("#params").hidden = tiles.length === 0;
     $("#params").replaceChildren(...tiles.map(([label, value, unit, valueAt]) =>
       el("div", { class: "param" }, el("span", {}, label), el("b", {}, sec < 0 ? valueAt(sec / 60) : value), unit ? el("em", {}, unit) : null)));
@@ -975,20 +1551,22 @@
 
   // ---------- asking ----------
   function renderAsk() {
-    const h = state.health;
+    const h = state.health, typed = ($("#chat-input") || {}).value || "";      // what has been typed stays
     const box = el("textarea", { id: "chat-input", rows: "1", placeholder: "Ask about this patient…", "aria-label": "Your question", maxlength: String(h.limits.message_chars),
       oninput: () => { box.style.height = "auto"; box.style.height = box.scrollHeight + "px"; go.disabled = state.busy || !box.value.trim(); },
       onkeydown: (ev) => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); submit(); } } });
-    const go = el("button", { class: "send", type: "submit", "aria-label": "Send", disabled: true }, icon("up"));
+    const go = el("button", { class: "send", type: "submit", "aria-label": "Send", disabled: state.busy || !typed.trim() }, icon("up"));
+    box.value = typed;
     const submit = () => { const text = box.value.trim(); if (text && !state.busy) send(text); };
-    const reset = () => { if (state.abort) state.abort.abort(); state.busy = false; state.chat = []; lamps.reset(); agent.thread(); renderAsk(); };
+    const reset = () => { if (state.abort) state.abort.abort(); state.busy = false; state.chat = []; lamps.clear(); agent.thread(); renderAsk(); };
     $("#agent-base").hidden = false;
     const chips = el("span", { class: "chips" });
     const showChips = () => chips.replaceChildren(...added().map((id) => el("span", { class: "added" }, ADD.find((a) => a[0] === id)[2])));
     // the menu stays open while boxes are ticked, and what has been typed is left alone
     const tick = (id) => (ev) => { state.add[id] = !state.add[id]; ev.currentTarget.setAttribute("aria-checked", String(state.add[id])); showChips(); };
     const menu = el("div", { class: "addmenu", role: "menu", hidden: true },
-      el("button", { type: "button", role: "menuitemcheckbox", "aria-checked": "true", disabled: true }, "Patient background + signal names (" + state.kase.setting.history_min + " min)"),
+      el("button", { type: "button", role: "menuitemcheckbox", "aria-checked": "true", disabled: true },
+        DROP && !state.signals ? "Patient background" : "Patient background + signal names (" + state.kase.setting.history_min + " min)"),
       ADD.map(([id, label]) => el("button", { type: "button", role: "menuitemcheckbox", "aria-checked": String(added().includes(id)), disabled: !canAdd(id), onclick: tick(id) }, label)));
     showChips();
     const add = el("div", { class: "addctx" },
@@ -1016,8 +1594,12 @@
   }
 
   const profileOf = (combo) => PROFILE[combo].find((p) => (state.health.evidence_profiles || []).includes(p));
-  /** CodeAct can be added where this decision point has an analysis and the backend knows how to send it. */
-  const canAdd = (id) => id !== "codeact" || (state.kase.signal_evidence === "analysis" && !!profileOf("codeact"));
+  /** CodeAct can be added where this decision point has an analysis and the backend knows how to send it. With the drop
+      area, both need the signals on the monitor, and OpenSLA needs them processed. */
+  const canAdd = (id) => (!DROP || (id === "sla" ? state.processed === state.kase.visit_id : state.signals))
+    && (id !== "codeact" || (state.kase.signal_evidence === "analysis" && !!profileOf("codeact")));
+  /** Before the signals are on the monitor, the language model gets the patient's background only. */
+  const profileFor = (combo) => (DROP && !state.signals && (state.health.evidence_profiles || []).includes("context_only") ? "context_only" : profileOf(combo));
   /** What is added to the next question, in the order of the menu. */
   const added = () => ADD.map((a) => a[0]).filter((id) => state.add[id] && canAdd(id));
 
@@ -1072,9 +1654,9 @@
     if (box) { box.value = ""; box.style.height = "auto"; }
     setBusy(true);
     try {
-      reply.error = await answerFrom(profileOf(combo), caseId, asked, signal, (piece) => {
+      reply.error = await answerFrom(profileFor(combo), caseId, asked, signal, (piece) => {
         reply.content += piece;
-        if (given.includes("sla")) lamps.read(reply.content);      // only an answer that was given OpenSLA's prediction can light it
+        if (DROP || given.includes("sla")) lamps.read(reply.content);   // the row of predictions lights only for an answer given them; the board for any
         agent.last(reply);
       });
     } catch (e) {
@@ -1093,6 +1675,7 @@
   function markCurrent() {
     const c = state.cases.get(state.caseId);
     for (const node of document.querySelectorAll(".profile")) node.setAttribute("aria-current", String(!!c && node.dataset.visit === c.visit_id));
+    if (intake) intake.mark();
   }
 
   /** Who the patient is, as the record states it before T0. Shared by the persona and the record tab. */
@@ -1236,7 +1819,7 @@
       factList(facts.slice(1)),
       history.length ? el("section", {}, el("h4", {}, "History"), historyCols(history)) : null,
       findings.length ? el("section", {}, el("h4", {}, "Diagnostic findings"), findings.map((e) => entry(e, false))) : null,
-      line ? el("section", {}, el("h4", {}, "Course before T0"), line) : null,
+      line ? el("section", {}, el("h4", {}, "Orders and results before T0"), line) : null,
       p.prior_actions_unparsed && p.prior_actions_unparsed.length ? el("p", { class: "legend" }, p.prior_actions_unparsed.join(" | ")) : null,
       notes.length ? el("section", {}, el("h4", {}, "Notes"), notes.map((e) => entry(e, true))) : null,
       other.length ? el("section", {}, el("h4", {}, "Other context"), other.map((f) => entry({ kind: f.label, t: null, text: f.text }, true))) : null);
@@ -1279,7 +1862,7 @@
   const onScroll = () => $("#nav").classList.toggle("scrolled", window.scrollY > 8);
   window.addEventListener("scroll", onScroll, { passive: true });
   onScroll();
-  window.addEventListener("hashchange", () => {
+  if (!DROP) window.addEventListener("hashchange", () => {
     const c = state.cases.get(decodeURIComponent(location.hash.slice(1)));
     if (c && c.case_id !== state.caseId && state.visits.some((v) => v.visit_id === c.visit_id)) selectCase(c.case_id);
   });
