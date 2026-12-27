@@ -715,9 +715,27 @@
     return s && s.points.length ? s.points[s.points.length - 1][1] : null;
   }
 
+  /** One reading per vital sign and moment. Where two sources recorded the same moment, the device reading is kept: a
+      mean pressure worked out from the cuff pressures, (SBP + 2 DBP) / 3, gives way to the measured one. */
+  function oneReading(nums) {
+    const out = {}, at = (name, t) => { const q = nums[name] && nums[name].points.find((r) => r[0] === t); return q ? q[1] : null; };
+    for (const [name, s] of Object.entries(nums)) {
+      const by = new Map();
+      for (const [t, v] of s.points) { if (!by.has(t)) by.set(t, []); by.get(t).push(v); }
+      if (by.size === s.points.length) { out[name] = s; continue; }
+      out[name] = Object.assign({}, s, { points: [...by].map(([t, vs]) => {
+        const sbp = at("SBP", t), dbp = at("DBP", t), calc = /MAP/.test(name) && sbp != null && dbp != null ? (sbp + 2 * dbp) / 3 : null;
+        const measured = vs.filter((v) => calc == null || Math.abs(v - calc) > 0.05);
+        const pool = measured.length ? measured : vs;
+        return [t, pool.find((v) => Number.isInteger(v)) ?? pool[pool.length - 1]];
+      }) });
+    }
+    return out;
+  }
+
   /** What the monitor can show for one decision point: waveform lanes, numeric lanes, and the vital signs without a wave. */
   function monitorOf(k) {
-    const p = k.profile, nums = p.numerics || {}, used = new Set(), small = window.innerWidth < 780;
+    const p = k.profile, nums = oneReading(p.numerics || {}), used = new Set(), small = window.innerWidth < 780;
     const points = (name) => (nums[name] ? nums[name].points : []);
     const num = (name) => { const v = lastOf(nums, name); return v == null ? "" : fmtV(v); };
     /** A vital sign as the monitor would show it at a moment (minutes relative to T0): the latest value up to then. */
@@ -812,7 +830,7 @@
       let at = 0;
       for (const { start, end, c } of spans) {
         const ok = c.status === "match", unit = c.unit ? " " + c.unit : "";
-        out.push(text.slice(at, start), el("mark", { class: ok ? "ok" : "off", title: (ok ? "Matches the recording: " : "The recording shows ") + fmtV(Number(c.record_value)) + unit },
+        out.push(text.slice(at, start), el("mark", { class: ok ? "ok" : "off", title: ok ? "Matches the recording, within 10%" : "The recording shows " + fmtV(Number(c.record_value)) + unit },
           text.slice(start, end), icon(ok ? "check" : "cross")));
         at = end;
       }
@@ -1045,10 +1063,11 @@
       return e.code === 401 ? showGate(true) : showOffline();
     }
     for (const c of state.manifest.cases) state.cases.set(c.case_id, c);
-    const all = state.manifest.visits.map((v) => Object.assign({}, v, { steps: v.cases.map((id) => state.cases.get(id)) }));
+    const skip = new Set(CFG.skipCases || []);
+    const all = state.manifest.visits.map((v) => Object.assign({}, v, { steps: v.cases.filter((id) => !skip.has(id)).map((id) => state.cases.get(id)) })).filter((v) => v.steps.length);
     const chosen = (CFG.patients || []).map((id) => all.find((v) => v.visit_id === id)).filter(Boolean);
     state.visits = (chosen.length ? chosen : all.slice(0, 10)).map((v, i) => { const no = String(i + 1).padStart(2, "0"); return Object.assign(v, { no, name: "Patient " + no }); });
-    const inDemo = (c) => c && state.visits.some((v) => v.visit_id === c.visit_id);
+    const inDemo = (c) => c && state.visits.some((v) => v.steps.includes(c));
     const start = [state.cases.get(decodeURIComponent(location.hash.slice(1))), state.cases.get(CFG.featuredCase)].find(inDemo) || state.visits[0].steps[0];
     $("#nav-cases").hidden = false;
     $("#cases").hidden = false;
@@ -1184,10 +1203,11 @@
     if (DROP && state.processed === k.visit_id) {
       if (state.reading && state.reading.items.length) tools.push(
         el("button", { class: "chip", type: "button", "aria-pressed": String(!!v.notes), title: v.notes ? "Hide OpenSLA's notes" : "Show OpenSLA's notes",
-          onclick: () => { scene.setView({ notes: !v.notes }); renderTools(); } }, "Notes"));
+          onclick: () => { scene.setView({ notes: !v.notes }); renderTools(); } }, "Notes"),
+        v.notes ? el("span", { class: "legend" }, el("mark", {}, icon("check")), "Matches the recording, within 10%") : null);
     } else if (DROP) tools.push(state.proc && state.proc.visit === k.visit_id ? state.proc.node
       : el("button", { class: "chip sla", type: "button", onclick: processSignals }, el("span", { class: "mark", "aria-hidden": "true" }), "Process by OpenSLA"));
-    $("#mon-tools").replaceChildren(...tools);
+    $("#mon-tools").replaceChildren(...tools.filter(Boolean));
     renderParams();
   }
   /** OpenSLA's output for these signals was computed in advance; the progress paces its arrival on the page. Once it is

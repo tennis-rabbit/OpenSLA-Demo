@@ -18,6 +18,8 @@ window.OPENSLA_CONFIG = {
   // How a patient is opened. "drop": dragged from a folder into the window. "list": from a list beside the monitor.
   // Adding "?intake=list" or "?intake=drop" to the address shows either one.
   intake: "drop",
+  // Decision points left out of the page.
+  skipCases: ["mimiciii-v038-s4"],
   // The decision point the page opens with.
   featuredCase: "mcmed-v075-s1",
 };
