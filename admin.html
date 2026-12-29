@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <script src="config.js?v=92"></script>
-  <script src="admin.js?v=1" defer></script>
+  <script src="admin.js?v=2" defer></script>
   <style>
     :root { --bg: #f7f7f4; --card: #fcfcfa; --ink: #14120b; --muted: #77756b; --line: #e3e2da; --accent: #6b4fd8;
       --ok: #1f7a4d; --bad: #b3401f; --sans: "Geist", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "Geist Mono", ui-monospace, Consolas, monospace; }
@@ -61,6 +61,12 @@
     .act { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
     .act input { flex: 1; min-width: 160px; height: 34px; padding: 0 10px; border: 1px solid #d5d4cb; border-radius: 8px; background: #fff; outline: 0; font-size: .85rem; }
     .act .ask { flex-basis: 100%; font-size: .85rem; }
+    .add { display: grid; gap: 10px; margin-bottom: 16px; }
+    .add b { font-weight: 600; }
+    .check { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); }
+    .done { color: var(--ok); font-size: .82rem; }
+    .done:empty { display: none; }
+    @media (max-width: 640px) { .add .row { flex-wrap: wrap; } }
     @media (max-width: 640px) { dl { grid-template-columns: 1fr; } dt { margin-top: 6px; } }
   </style>
 </head>

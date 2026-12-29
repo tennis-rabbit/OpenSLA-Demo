@@ -197,8 +197,45 @@
       .sort((a, b) => -order(a, b) || newest(b) - newest(a));
     main.replaceChildren(
       el("div", { class: "bar" }, chips, el("button", { class: "btn ghost", type: "button", onclick: load }, "Refresh")),
+      adder(),
       shown.length ? el("div", { class: "list" }, shown.map(item))
         : el("p", { class: "empty" }, filter === "all" ? "No requests yet." : "No " + filter + " requests."));
+  }
+
+  // an administrator gives an email access without a request; the person still ticks the agreement when signing in
+  let added = "";
+  function adder() {
+    const email = el("input", { type: "email", placeholder: "Email", "aria-label": "Email to add", autocomplete: "off" });
+    const name = el("input", { type: "text", placeholder: "Name (optional)", "aria-label": "Name", maxlength: "120" });
+    const notify = el("input", { type: "checkbox", checked: true });
+    const go = el("button", { class: "btn ok", type: "submit" }, "Add as approved");
+    const said = el("p", { class: "note", role: "status" });
+    const done = el("p", { class: "done", role: "status" }, added);
+    added = "";
+    return el("form", { class: "card add", novalidate: true, onsubmit: async (ev) => {
+      ev.preventDefault();
+      const address = email.value.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) { said.textContent = "Enter a full email address, like name@example.com."; return; }
+      go.disabled = true; said.textContent = ""; done.textContent = "";
+      let res;
+      try {
+        res = await call("/api/admin/add", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: address, name: name.value.trim(), notify: notify.checked }) });
+      } catch (e) {
+        res = null;
+      }
+      go.disabled = false;
+      if (res && res.status === 403 && !(await valid())) res = { status: 401 };
+      if (res && res.status === 401) { const me = session ? session.email : ""; forget(); return signIn(me, "Please sign in again."); }
+      if (res && res.status === 403) return notAdmin();
+      if (!res || !res.ok) { said.textContent = res ? "That did not work (" + res.status + "). Try again." : "The backend is not reachable."; return; }
+      added = address + " now has access" + (notify.checked ? "; an email is on its way." : ".");
+      filter = "approved";
+      load();
+    } }, el("b", {}, "Add an email"),
+      el("p", { class: "sub" }, "Gives access without a request. They still tick the agreement when they sign in."),
+      el("div", { class: "row" }, email, name, go),
+      el("label", { class: "check" }, notify, "Email them that access is approved"), said, done);
   }
 
   function item(r) {
