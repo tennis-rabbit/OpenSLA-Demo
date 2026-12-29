@@ -1269,7 +1269,7 @@
       institution: input("institution", "Institution", { type: "text", autocomplete: "organization", maxlength: "200" }),
       role: el("select", { name: "role", "aria-label": "Role" }, el("option", { value: "" }, "Role"), ["Researcher", "Clinician", "Student", "Other"].map((r) => el("option", { value: r }, r))),
       physionet: input("physionet_username", "PhysioNet username", { type: "text", autocomplete: "username", maxlength: "60" }),
-      purpose: el("textarea", { name: "purpose", "aria-label": "Intended use", placeholder: "What will you use the demo for?", rows: "3", maxlength: "1000" }),
+      purpose: el("textarea", { name: "purpose", "aria-label": "Intended use", placeholder: "What will you use the demo for? (at least 10 characters)", rows: "3", maxlength: "1000" }),
     };
     const boxes = (a ? a.items : []).map((i) => [i, el("input", { type: "checkbox", "aria-label": i.text })]);
     const go = el("button", { class: "btn", type: "submit" }, "Send request");
