@@ -204,6 +204,23 @@ h1, h2, h3, p { margin: 0; }
 .gate-note:empty { display: none; }
 .gate-sub { max-width: 320px; font-size: .84rem; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
 .gate-links { display: flex; gap: 1rem; }
+.gate-links[hidden] { display: none; }
+.gate-agree { display: grid; gap: .45rem; width: min(100%, 340px); text-align: left; }
+.gate-check { display: flex; align-items: flex-start; gap: .5rem; font-size: .8rem; line-height: 1.4; color: var(--ink); cursor: pointer; }
+.gate-check input { flex: none; width: 15px; height: 15px; margin: .12rem 0 0; accent-color: var(--ink); }
+.gate-terms { font-size: .78rem; color: var(--muted); }
+.gate-terms summary { cursor: pointer; text-decoration: underline; text-decoration-color: #bdbcb3; text-underline-offset: 3px; }
+.gate-terms ul { margin: .4rem 0 0; padding-left: 1.1rem; display: grid; gap: .3rem; line-height: 1.4; }
+.gate-form { display: grid; gap: .45rem; width: min(100%, 340px); }
+.gate-form input, .gate-form select, .gate-form textarea { width: 100%; min-width: 0; padding: .55rem .75rem; border: 1px solid #d5d4cb; border-radius: 8px; background: #fff; font: inherit; font-size: .88rem; color: var(--ink); outline: 0; transition: border-color .15s, box-shadow .15s; }
+.gate-form textarea { resize: vertical; line-height: 1.4; }
+.gate-form input:focus, .gate-form select:focus, .gate-form textarea:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(20,18,11,.08); }
+.gate-end { justify-content: flex-end; }
+/* age and sex taken out of the record: a short row of grey pixels where they would be */
+.mosaic { display: inline-block; width: 7em; height: 1em; vertical-align: -.15em; border-radius: 2px;
+  background:
+    linear-gradient(90deg, #cfcdc4 0 12.5%, #b9b7ad 0 25%, #dad8d0 0 37.5%, #c4c2b8 0 50%, #afada3 0 62.5%, #d3d1c8 0 75%, #bebcb2 0 87.5%, #cac8bf 0) top / 100% 50% no-repeat,
+    linear-gradient(90deg, #c1bfb5 0 12.5%, #d7d5cd 0 25%, #b4b2a8 0 37.5%, #cecbc2 0 50%, #d9d7cf 0 62.5%, #b8b6ac 0 75%, #d0cec5 0 87.5%, #bbb9af 0) bottom / 100% 50% no-repeat; }
 .start-actions { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: .9rem; }
 .start-actions .btn svg { width: 13px; height: 13px; fill: currentColor; }
 

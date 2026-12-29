@@ -15,6 +15,7 @@
   const CODE_KEY = "opensla-access:" + API;                    // an access code is remembered per backend, for this tab only
   const SESSION_KEY = "opensla-session:" + API;                // a sign-in by email is remembered per backend, across visits
   const EMAIL_KEY = "opensla-email";
+  const NOT_APPROVED = "This email does not have approved access yet.";
   const SVG = "http://www.w3.org/2000/svg";
   const REDUCE = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
@@ -79,7 +80,7 @@
   const state = {
     health: null, manifest: null, cases: new Map(), visits: [], dataset: null, action: "all", limit: 12,
     caseId: null, kase: null, add: { codeact: false, sla: false }, chat: [], busy: false, abort: null,
-    accessCode: "", session: null, drawer: false, mode: "", mon: null,
+    accessCode: "", session: null, gateNote: "", drawer: false, mode: "", mon: null,
     signals: false, processed: "", proc: null, reading: null,   // drop: signals on the monitor; the visit OpenSLA has processed; its progress
   };
 
@@ -146,15 +147,19 @@
       keep.set(SESSION_KEY, state.session);
     }
     function forget() { state.session = null; keep.set(SESSION_KEY, null); }
-    /** Ask for a code. Resolves to "" when a code is on its way, else to what the visitor is told. */
+    /** Ask for a code. Resolves to "" when a code is on its way, else to what the visitor is told (NOT_APPROVED for an
+        email without approved access). */
     async function send(email) {
       let r;
       // an email that carries a link instead of a code brings the visitor back to this page, signed in (see fromLink)
       const back = encodeURIComponent(location.origin + location.pathname + location.search);
       try { r = await post("otp?redirect_to=" + back, { email, create_user: true }); } catch (e) { return "The sign-in service is not reachable. Try again in a moment."; }
       if (r.status === 200) return "";
+      if (/does not have approved access/i.test(r.text)) return NOT_APPROVED;
       // a code went to this address moments ago and is in the inbox: that is a send, not an error
       if (/only request this after|for security purposes/i.test(r.text)) return "";
+      // the demo's own limits on codes come with a sentence for the visitor
+      if (/^(A code was sent|Five codes|Ten codes|The demo has sent)/.test(r.text)) return r.text;
       if (/rate limit|too many/i.test(r.text) || r.status === 429) return "Too many sign-in emails were sent just now. Please try again in a few minutes.";
       if (r.status === 400 || r.status === 422) return /signups? not allowed|disabled/i.test(r.text) ? "Sign-up is closed right now." : "Check the email address and try again.";
       if (r.status === 504 || r.status === 408) return "The email server did not answer in time. Try again; if an email arrives, its code works.";
@@ -203,14 +208,17 @@
     return { send, verify, token, forget, fromLink };
   })();
 
-  /** "61-year-old M; arrival=Self; chief_complaint="CHEST PAIN"." becomes who / what / where, for display. */
+  /** "61-year-old M; arrival=Self; chief_complaint="CHEST PAIN"." becomes who / what / where, for display. The backend
+      sends "Patient" in place of age and sex; `hidden` says so. */
   function describe(summary) {
     const parts = String(summary || "").replace(/\.\s*$/, "").split(/;\s*/);
     const m = /^(\d+)(\+?)[-\s]year-old(?:\s+([MF])\b)?/i.exec(parts[0] || "");
     const person = m && m[3] ? (m[3].toUpperCase() === "M" ? "man" : "woman") : "patient";
-    const who = !m ? (parts[0] || "Patient") : m[2] ? sentence(person) + " aged " + m[1] + " or over" : m[1] + "-year-old " + person;
+    const lead = (parts[0] || "").includes("=") ? "" : parts[0] || "";
+    const who = !m ? lead || "Patient" : m[2] ? sentence(person) + " aged " + m[1] + " or over" : m[1] + "-year-old " + person;
+    const hidden = !m && (!lead || /^patient$/i.test(lead));
     const kv = {};
-    for (const part of parts.slice(1)) {
+    for (const part of parts.slice(lead || m ? 1 : 0)) {
       const i = part.indexOf("=");
       if (i > 0) kv[part.slice(0, i).trim()] = part.slice(i + 1).trim().replace(/^"|"$/g, "");
     }
@@ -218,8 +226,10 @@
     const where = known(kv.careunit) ? (CARE_UNITS[kv.careunit] || kv.careunit) : "";
     let what = known(kv.chief_complaint) ? sentence(kv.chief_complaint.replace(/\s*,\s*/g, ", ")) : "";
     if (!what && known(kv.admission_type)) what = sentence(kv.admission_type) + " admission";
-    return { who, what, where, kv };
+    return { who, what, where, kv, hidden };
   }
+  /** Where age and sex would be: a few grey pixels, so that a reader sees they were taken out. */
+  const mosaic = () => el("span", { class: "mosaic", role: "img", "aria-label": "Age and sex hidden", title: "Age and sex are hidden" });
 
   async function api(path, options) {
     const opts = Object.assign({ headers: {} }, options);
@@ -230,6 +240,11 @@
     if (res.status === 401) {
       if (token) auth.forget();
       throw Object.assign(new Error("access code required"), { code: 401 });
+    }
+    // signed in, but the email has no approved access (yet, or any more): the session stays, the sign-in card says why
+    if (res.status === 403 && token && (await res.clone().json().catch(() => ({}))).error === "access_not_approved") {
+      state.gateNote = NOT_APPROVED;
+      throw Object.assign(new Error("access not approved"), { code: 401 });
     }
     return res;
   }
@@ -1174,7 +1189,9 @@
     $("#side").replaceChildren(el("div", { class: "side-head" }, el("span", { class: "label" }, "Patients")));
     $("#ask").replaceChildren();
     $("#agent-base").hidden = true;
-    if (state.health && state.health.email_signin) return signIn(keep.get(EMAIL_KEY) || "", note || (rejected ? "Please sign in again." : ""));
+    const why = state.gateNote;
+    state.gateNote = "";
+    if (state.health && state.health.email_signin) return signIn(keep.get(EMAIL_KEY) || "", note || why || (rejected ? "Please sign in again." : ""));
     // the prompt, its field and its button sit together in the middle of the pane, where the eye already is
     const input = el("input", { type: "password", autocomplete: "off", placeholder: "Access code", "aria-label": "Access code", required: true });
     agent.card(el("form", { class: "gatecard", onsubmit: (ev) => { ev.preventDefault(); state.accessCode = input.value.trim(); store.set(CODE_KEY, state.accessCode); boot(); } },
@@ -1183,24 +1200,94 @@
         rejected ? el("p", { class: "gate-note" }, "That code was not accepted.") : null].filter(Boolean)));
     input.focus();                                               // also brings the field into view where the pane sits below the window
   }
+  const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+  const agreement = () => (state.health && state.health.access && state.health.access.agreement) || null;
+  /** The agreement's statements, in a fold that starts closed. */
+  const terms = (a) => el("details", { class: "gate-terms" }, el("summary", {}, "Read the agreement"), el("ul", {}, a.items.map((i) => el("li", {}, i.text))));
+
   /** Sign-in by email in two steps: the address, then the code sent to it. */
   function signIn(email, note) {
     const field = el("input", { type: "email", autocomplete: "email", placeholder: "Email", "aria-label": "Email", required: true, value: email });
     const go = el("button", { class: "btn", type: "submit" }, "Send code");
     const said = el("p", { class: "gate-note" }, note);
+    const a = agreement(), approval = !!(state.health && state.health.access && state.health.access.approval);
+    const box = a ? el("input", { type: "checkbox", "aria-label": "I agree to the OpenSLA data access agreement" }) : null;
+    const ask = el("button", { class: "linkbtn", type: "button", onclick: () => requestAccess(field.value.trim().toLowerCase()) }, "Request access");
+    const links = el("div", { class: "gate-links" }, ask);
+    links.hidden = !approval && note !== NOT_APPROVED;
     // the page checks the fields itself, so that every message is in the page's language, not the browser's
     agent.card(el("form", { class: "gatecard", novalidate: true, onsubmit: async (ev) => {
       ev.preventDefault();
       const address = field.value.trim().toLowerCase();
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) { said.textContent = "Enter a full email address, like name@example.com."; return; }
+      if (!EMAIL_RE.test(address)) { said.textContent = "Enter a full email address, like name@example.com."; return; }
+      if (box && !box.checked) { said.textContent = "Tick the agreement to continue."; return; }
       go.disabled = true; go.textContent = "Sending…"; said.textContent = "";
       const failed = await auth.send(address);
       if (!failed) return enterCode(address);
       go.disabled = false; go.textContent = "Send code"; said.textContent = failed;
+      if (failed === NOT_APPROVED) links.hidden = false;
     } }, [el("b", {}, "Sign in to use OpenSLA"),
-      el("p", { class: "gate-sub" }, "Enter your email and we will send you a sign-in code."),
-      el("div", { class: "gate-row" }, field, go), said]));
+      el("p", { class: "gate-sub" }, approval ? "Enter the email your access was approved for, and we will send you a sign-in code." : "Enter your email and we will send you a sign-in code."),
+      el("div", { class: "gate-row" }, field, go),
+      a ? el("div", { class: "gate-agree" }, el("label", { class: "gate-check" }, box, el("span", {}, "I agree to the OpenSLA data access agreement")), terms(a)) : null,
+      said, links].filter(Boolean)));
     field.focus();
+  }
+
+  /** Ask for access: who the visitor is, and the agreement, statement by statement. An administrator approves it. */
+  function requestAccess(email) {
+    const a = agreement();
+    const input = (name, label, attrs) => el("input", Object.assign({ name, "aria-label": label, placeholder: label }, attrs));
+    const f = {
+      name: input("name", "Name", { type: "text", autocomplete: "name", maxlength: "120" }),
+      email: input("email", "Email", { type: "email", autocomplete: "email", maxlength: "254", value: email || "" }),
+      institution: input("institution", "Institution", { type: "text", autocomplete: "organization", maxlength: "200" }),
+      role: el("select", { name: "role", "aria-label": "Role" }, el("option", { value: "" }, "Role"), ["Researcher", "Clinician", "Student", "Other"].map((r) => el("option", { value: r }, r))),
+      physionet: input("physionet_username", "PhysioNet username", { type: "text", autocomplete: "username", maxlength: "60" }),
+      purpose: el("textarea", { name: "purpose", "aria-label": "Intended use", placeholder: "What will you use the demo for?", rows: "3", maxlength: "1000" }),
+    };
+    const boxes = (a ? a.items : []).map((i) => [i, el("input", { type: "checkbox", "aria-label": i.text })]);
+    const go = el("button", { class: "btn", type: "submit" }, "Send request");
+    const said = el("p", { class: "gate-note" });
+    const FIELD = { email: "email", name: "name", institution: "institution", role: "role", physionet_username: "PhysioNet username", purpose: "intended use" };
+    agent.card(el("form", { class: "gatecard", novalidate: true, onsubmit: async (ev) => {
+      ev.preventDefault();
+      const v = { name: f.name.value.trim(), email: f.email.value.trim().toLowerCase(), institution: f.institution.value.trim(), role: f.role.value,
+        physionet_username: f.physionet.value.trim(), purpose: f.purpose.value.trim() };
+      const wrong = v.name.length < 2 ? "Enter your name." : !EMAIL_RE.test(v.email) ? "Enter a full email address, like name@example.com."
+        : v.institution.length < 2 ? "Enter your institution." : !v.role ? "Choose your role."
+        : !/^[A-Za-z0-9_.-]{2,60}$/.test(v.physionet_username) ? "Enter your PhysioNet username: letters, digits, dots, dashes or underscores."
+        : v.purpose.length < 10 ? "Say in a sentence what you will use the demo for."
+        : boxes.some(([, b]) => !b.checked) ? "Tick every statement of the agreement." : "";
+      if (wrong) { said.textContent = wrong; return; }
+      go.disabled = true; go.textContent = "Sending…"; said.textContent = "";
+      let res = null, body = {};
+      try {
+        res = await fetch(API + "/api/request-access", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign(v, { agreement: { version: a && a.version, items: boxes.map(([i]) => i.id) } })) });
+        body = await res.json().catch(() => ({}));
+      } catch (e) { /* said below */ }
+      go.disabled = false; go.textContent = "Send request";
+      if (res && res.ok) return requested(v.email, body.status);
+      said.textContent = !res ? "The demo backend is not reachable. Try again in a moment."
+        : res.status === 429 ? "Too many requests from this network today. Try again tomorrow."
+        : res.status === 400 && FIELD[body.detail] ? "Check the " + FIELD[body.detail] + "."
+        : "The request was not accepted (" + res.status + "). Try again in a moment.";
+    } }, [el("b", {}, "Request access"),
+      el("p", { class: "gate-sub" }, "OpenSLA shows records from MIMIC-III and MC-MED. Access is for PhysioNet credentialed users, approved by the OpenSLA team."),
+      el("div", { class: "gate-form" }, f.name, f.email, f.institution, f.role, f.physionet, f.purpose),
+      boxes.length ? el("div", { class: "gate-agree" }, boxes.map(([i, b]) => el("label", { class: "gate-check" }, b, el("span", {}, i.text)))) : null,
+      el("div", { class: "gate-row gate-end" }, go),
+      said,
+      el("div", { class: "gate-links" }, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(f.email.value.trim().toLowerCase(), "") }, "Back to sign in"))].filter(Boolean)));
+    (email ? f.name : f.email).focus();
+  }
+  /** After a request: what happens next. */
+  function requested(email, status) {
+    agent.card(el("div", { class: "gatecard" },
+      el("b", {}, status === "approved" ? "Access approved" : "Request received"),
+      el("p", { class: "gate-sub" }, status === "approved" ? email + " already has access. Sign in with it." : "We will email " + email + " when your access is approved."),
+      el("div", { class: "gate-links" }, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(email, "") }, "Back to sign in"))));
   }
   function enterCode(email) {
     const field = el("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "Code", "aria-label": "Sign-in code",
@@ -1518,16 +1605,35 @@
       personas.get(v.visit_id).then((k) => picture(canvas, k)).catch(() => personas.delete(v.visit_id));
       let g = null, down = null, dragged = false;
       const over = (ev) => { const r = mon.getBoundingClientRect(); return ev.clientX > r.left && ev.clientX < r.right && ev.clientY > r.top && ev.clientY < r.bottom; };
-      const end = () => { if (g) g.remove(); g = null; down = null; node.classList.remove("lifted"); zone.classList.remove("over", "wait"); mon.classList.remove("over"); };
+      // the window follows the drag, so that it ends wherever the button is let go, also when the card has lost the pointer
+      const mine = (ev) => down && ev.pointerId === down.id;
+      const end = () => {
+        if (g) g.remove(); g = null; down = null; node.classList.remove("lifted"); zone.classList.remove("over", "wait"); mon.classList.remove("over");
+        window.removeEventListener("pointermove", move, true); window.removeEventListener("pointerup", up, true);
+        window.removeEventListener("pointercancel", cancel, true); window.removeEventListener("blur", end); window.removeEventListener("keydown", esc, true);
+      };
+      const up = (ev) => {
+        if (!mine(ev)) return;
+        const hit = !!g && over(ev);
+        end();
+        if (dragged) setTimeout(() => { dragged = false; }, 0);   // the click that may follow this drag is skipped; a later one is not
+        if (hit) bring(v);
+      };
+      const cancel = (ev) => { if (mine(ev)) end(); };
+      const esc = (ev) => { if (ev.key === "Escape") end(); };
+      node.addEventListener("dragstart", (ev) => ev.preventDefault());  // no native drag of the card's text or picture
       node.addEventListener("pointerdown", (ev) => {
         if (ev.pointerType === "touch" || ev.button !== 0) return;   // on a touch screen a tap opens the file, so that the list can still be scrolled
+        if (down) end();
         const r = node.getBoundingClientRect();
-        down = { x: ev.clientX, y: ev.clientY, dx: ev.clientX - r.left, dy: ev.clientY - r.top, w: r.width };
+        down = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, dx: ev.clientX - r.left, dy: ev.clientY - r.top, w: r.width };
         dragged = false;
-        node.setPointerCapture(ev.pointerId);
+        try { node.setPointerCapture(ev.pointerId); } catch (e) { /* the window still follows the drag */ }
+        window.addEventListener("pointermove", move, true); window.addEventListener("pointerup", up, true);
+        window.addEventListener("pointercancel", cancel, true); window.addEventListener("blur", end); window.addEventListener("keydown", esc, true);
       });
-      node.addEventListener("pointermove", (ev) => {
-        if (!down) return;
+      function move(ev) {
+        if (!mine(ev)) return;
         if (!g) {
           if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) < 6) return;
           dragged = true;
@@ -1539,9 +1645,7 @@
         const hit = over(ev);
         zone.classList.toggle("over", hit);
         mon.classList.toggle("over", hit);
-      });
-      node.addEventListener("pointerup", (ev) => { const hit = !!g && over(ev); end(); if (hit) bring(v); });
-      node.addEventListener("pointercancel", end);
+      }
       node.addEventListener("click", (ev) => {
         if (dragged) { dragged = false; return; }
         if (!inProfile) return choose(v);
@@ -1843,7 +1947,7 @@
     const dx = /admission diagnosis="([^"]*)"/i.exec(field("admission_context"));
     return {
       facts: [
-        ["Patient", d.who],
+        ["Patient", d.hidden ? mosaic() : d.who],
         ["Setting", datasetOf(k.dataset).setting],
         ["Chief complaint", known(d.kv.chief_complaint) && sentence(d.kv.chief_complaint.replace(/\s*,\s*/g, ", "))],
         ["Arrival", known(d.kv.arrival)],

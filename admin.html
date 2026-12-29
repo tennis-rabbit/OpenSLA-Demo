@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f7f4">
+  <meta name="robots" content="noindex">
+  <title>OpenSLA access requests</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script src="config.js?v=92"></script>
+  <script src="admin.js?v=1" defer></script>
+  <style>
+    :root { --bg: #f7f7f4; --card: #fcfcfa; --ink: #14120b; --muted: #77756b; --line: #e3e2da; --accent: #6b4fd8;
+      --ok: #1f7a4d; --bad: #b3401f; --sans: "Geist", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; --mono: "Geist Mono", ui-monospace, Consolas, monospace; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+    h1, h2, p { margin: 0; }
+    button, input, textarea { font: inherit; color: inherit; }
+    .top { position: sticky; top: 0; z-index: 5; background: rgba(247,247,244,.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+    .top-in { max-width: 1040px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 12px; }
+    .top h1 { font-size: 1.05rem; font-weight: 600; letter-spacing: -.01em; }
+    .who { margin-left: auto; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+    .link { background: none; border: 0; padding: 0; font-size: .85rem; font-weight: 500; text-decoration: underline; text-decoration-color: #bdbcb3; text-underline-offset: 3px; cursor: pointer; }
+    .link:hover { text-decoration-color: var(--ink); }
+    main { max-width: 1040px; margin: 0 auto; padding: 22px 20px 60px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
+    .gate { max-width: 380px; margin: 60px auto; display: grid; gap: 12px; text-align: center; }
+    .gate b { font-size: 1rem; font-weight: 600; }
+    .gate-form { display: grid; gap: 12px; }
+    .sub { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+    .row { display: flex; gap: 8px; }
+    .row input { flex: 1; min-width: 0; height: 38px; padding: 0 12px; border: 1px solid #d5d4cb; border-radius: 8px; background: #fff; outline: 0; }
+    .row input:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(20,18,11,.08); }
+    .btn { height: 36px; padding: 0 14px; border: 1px solid var(--ink); border-radius: 8px; background: var(--ink); color: #fff; font-size: .88rem; font-weight: 500; cursor: pointer; white-space: nowrap; }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .btn.ghost { background: #fff; color: var(--ink); border-color: #d5d4cb; }
+    .btn.ok { background: var(--ok); border-color: var(--ok); }
+    .btn.bad { background: #fff; color: var(--bad); border-color: #e2b9ab; }
+    .note { color: var(--bad); font-size: .82rem; }
+    .note:empty { display: none; }
+    .links { display: flex; gap: 16px; justify-content: center; }
+    .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .chip { height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-size: .85rem; cursor: pointer; }
+    .chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #fff; }
+    .chip span { margin-left: 6px; font-family: var(--mono); font-size: .78rem; opacity: .75; }
+    .bar .btn { margin-left: auto; }
+    .list { display: grid; gap: 12px; }
+    .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+    .req-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .req-head h2 { font-size: 1rem; font-weight: 600; }
+    .req-head .sub { flex: 1; }
+    .badge { font-size: .74rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px; background: #eeede7; color: var(--muted); }
+    .badge.pending { background: #efe9ff; color: var(--accent); }
+    .badge.approved { background: #e3f3ea; color: var(--ok); }
+    .badge.rejected, .badge.revoked { background: #f8e7e1; color: var(--bad); }
+    dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 14px; margin: 12px 0 0; font-size: .88rem; }
+    dt { color: var(--muted); }
+    dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .act { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .act input { flex: 1; min-width: 160px; height: 34px; padding: 0 10px; border: 1px solid #d5d4cb; border-radius: 8px; background: #fff; outline: 0; font-size: .85rem; }
+    .act .ask { flex-basis: 100%; font-size: .85rem; }
+    @media (max-width: 640px) { dl { grid-template-columns: 1fr; } dt { margin-top: 6px; } }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="top-in">
+      <h1>OpenSLA access requests</h1>
+      <span class="who" id="who"></span>
+      <button class="link" id="signout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main id="main"></main>
+</body>
+</html>
