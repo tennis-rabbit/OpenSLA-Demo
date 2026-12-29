@@ -124,7 +124,9 @@ git push origin main:gh-pages
 `apiBase` in `config.js` picks the backend by where the page is opened: on `localhost` it is the
 backend on port 8787, anywhere else the Supabase function of the `opensla-demo` project. Adding
 `?backend=supabase` to a local address tries the hosted backend from this computer. A site on
-another host needs its origin added to the backend's `ALLOWED_ORIGINS`. Visitors are asked for
-an access code on arrival; codes are issued with the backend's `tools/supabase_admin.py`.
+another host needs its origin added to the backend's `ALLOWED_ORIGINS`. Visitors sign in with their
+email and a code sent to it when the backend offers it (`email_signin` in `/api/health`); the sign-in is
+kept in the browser across visits. Otherwise they are asked for an access code, issued with the
+backend's `tools/supabase_admin.py`.
 
 This repository holds no patient data. Everything shown comes from the backend at run time.

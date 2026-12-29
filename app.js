@@ -13,6 +13,8 @@
   const DROP = CFG.layout === "pinned" && ((/[?&]intake=(drop|list)\b/.exec(location.search) || [])[1] || CFG.intake) === "drop";
   const API = CFG.apiBase.replace(/\/+$/, "");
   const CODE_KEY = "opensla-access:" + API;                    // an access code is remembered per backend, for this tab only
+  const SESSION_KEY = "opensla-session:" + API;                // a sign-in by email is remembered per backend, across visits
+  const EMAIL_KEY = "opensla-email";
   const SVG = "http://www.w3.org/2000/svg";
   const REDUCE = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
@@ -77,7 +79,7 @@
   const state = {
     health: null, manifest: null, cases: new Map(), visits: [], dataset: null, action: "all", limit: 12,
     caseId: null, kase: null, add: { codeact: false, sla: false }, chat: [], busy: false, abort: null,
-    accessCode: "", drawer: false, mode: "", mon: null,
+    accessCode: "", session: null, drawer: false, mode: "", mon: null,
     signals: false, processed: "", proc: null, reading: null,   // drop: signals on the monitor; the visit OpenSLA has processed; its progress
   };
 
@@ -120,6 +122,86 @@
     get(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } },
   };
+  const keep = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } },
+    set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } },
+  };
+
+  // ---------- sign-in by email ----------
+  // Supabase Auth sends a code to the visitor's email; the code gives a session, and each request carries its token.
+  const auth = (() => {
+    let refreshing = null;
+    const where = () => state.health && state.health.email_signin;
+    async function post(path, body) {
+      const at = where();
+      const res = await fetch(at.url.replace(/\/+$/, "") + "/auth/v1/" + path, {
+        method: "POST", headers: { "Content-Type": "application/json", apikey: at.key }, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      return { status: res.status, data, text: String(data.msg || data.message || data.error_description || data.error || "") };
+    }
+    function save(data) {
+      state.session = { access_token: data.access_token, refresh_token: data.refresh_token,
+        expires_at: data.expires_at || Math.floor(Date.now() / 1000) + (data.expires_in || 3600),
+        email: data.user && data.user.email, user_id: data.user && data.user.id };
+      keep.set(SESSION_KEY, state.session);
+    }
+    function forget() { state.session = null; keep.set(SESSION_KEY, null); }
+    /** Ask for a code. Resolves to "" when a code is on its way, else to what the visitor is told. */
+    async function send(email) {
+      let r;
+      // an email that carries a link instead of a code brings the visitor back to this page, signed in (see fromLink)
+      const back = encodeURIComponent(location.origin + location.pathname + location.search);
+      try { r = await post("otp?redirect_to=" + back, { email, create_user: true }); } catch (e) { return "The sign-in service is not reachable. Try again in a moment."; }
+      if (r.status === 200) return "";
+      // a code went to this address moments ago and is in the inbox: that is a send, not an error
+      if (/only request this after|for security purposes/i.test(r.text)) return "";
+      if (/rate limit|too many/i.test(r.text) || r.status === 429) return "Too many sign-in emails were sent just now. Please try again in a few minutes.";
+      if (r.status === 400 || r.status === 422) return /signups? not allowed|disabled/i.test(r.text) ? "Sign-up is closed right now." : "Check the email address and try again.";
+      if (r.status === 504 || r.status === 408) return "The email server did not answer in time. Try again; if an email arrives, its code works.";
+      return "The email could not be sent just now. Please try again in a moment.";
+    }
+    /** Exchange the code for a session. Resolves to "" when signed in, else to what the visitor is told. */
+    async function verify(email, code) {
+      let r;
+      try { r = await post("verify", { type: "email", email, token: code }); } catch (e) { return "The sign-in service is not reachable. Try again in a moment."; }
+      if (r.status === 200 && r.data.access_token) { save(r.data); keep.set(EMAIL_KEY, email); return ""; }
+      if (r.status === 429) return "Too many tries. Wait a minute, then try again.";
+      return "That code is not right or has expired. Check the email, or send a new code.";
+    }
+    /** The token for the next request, refreshed when it has less than a minute left. */
+    async function token() {
+      const s = state.session;
+      if (!s) return "";
+      if (s.expires_at - Date.now() / 1000 > 60 || !where()) return s.access_token;
+      if (!refreshing) {
+        refreshing = post("token?grant_type=refresh_token", { refresh_token: s.refresh_token })
+          .then((r) => { if (r.status === 200 && r.data.access_token) save(r.data); else if (r.status >= 400 && r.status < 500) forget(); })
+          .catch(() => { /* offline: the request goes with the old token */ })
+          .finally(() => { refreshing = null; });
+      }
+      await refreshing;
+      return state.session ? state.session.access_token : "";
+    }
+    /** The session in the address after a sign-in link was opened. Resolves to "" when signed in, else to what the visitor is told. */
+    async function fromLink() {
+      const p = new URLSearchParams(location.hash.slice(1));
+      history.replaceState(null, "", location.pathname + location.search);
+      if (!p.get("access_token")) return "That sign-in link has expired or was already used. Send a new code.";
+      try {
+        const at = where();
+        const res = await fetch(at.url.replace(/\/+$/, "") + "/auth/v1/user", { headers: { apikey: at.key, Authorization: "Bearer " + p.get("access_token") } });
+        const user = await res.json();
+        if (!res.ok || !user.id) return "That sign-in link has expired or was already used. Send a new code.";
+        save({ access_token: p.get("access_token"), refresh_token: p.get("refresh_token"), expires_at: Number(p.get("expires_at")) || 0,
+          expires_in: Number(p.get("expires_in")) || 3600, user });
+        keep.set(EMAIL_KEY, user.email);
+        return "";
+      } catch (e) {
+        return "The sign-in service is not reachable. Try again in a moment.";
+      }
+    }
+    return { send, verify, token, forget, fromLink };
+  })();
 
   /** "61-year-old M; arrival=Self; chief_complaint="CHEST PAIN"." becomes who / what / where, for display. */
   function describe(summary) {
@@ -141,9 +223,14 @@
 
   async function api(path, options) {
     const opts = Object.assign({ headers: {} }, options);
-    if (state.accessCode) opts.headers["X-Access-Code"] = state.accessCode;
+    const token = state.session && path !== "/api/health" ? await auth.token() : "";
+    if (token) opts.headers["Authorization"] = "Bearer " + token;
+    else if (state.accessCode) opts.headers["X-Access-Code"] = state.accessCode;
     const res = await fetch(API + path, opts);
-    if (res.status === 401) throw Object.assign(new Error("access code required"), { code: 401 });
+    if (res.status === 401) {
+      if (token) auth.forget();
+      throw Object.assign(new Error("access code required"), { code: 401 });
+    }
     return res;
   }
   async function getJson(path) {
@@ -280,7 +367,7 @@
     function want(L, onBytes) {
       if (!L.full || L.raw) return Promise.resolve();
       if (!L.loading) L.loading = api(L.url + "?v=2").then((res) => (res.ok ? readAll(res, onBytes) : Promise.reject(new Error("no waveform"))))
-        .then((buf) => clear(buf, state.accessCode + "|" + L.seed))
+        .then((buf) => clear(buf, (state.session ? state.session.user_id : state.accessCode) + "|" + L.seed))
         .then((buf) => { L.raw = new Int16Array(buf); L.loading = null; if (lanes().includes(L)) layout(); })
         .catch(() => { L.loading = null; L.full = null; if (lanes().includes(L)) layout(); });
       return L.loading;
@@ -1051,12 +1138,17 @@
   async function boot() {
     $("#project-link").href = CFG.projectUrl;
     state.accessCode = store.get(CODE_KEY) || "";
+    state.session = keep.get(SESSION_KEY);
     try {
       state.health = await getJson("/api/health");
     } catch (e) {
       return showOffline();
     }
-    if (state.health.access_code_required && !state.accessCode) return showGate(false);
+    if (state.health.email_signin && /^#(?:.*&)?(access_token|error_code)=/.test(location.hash)) {
+      const failed = await auth.fromLink();
+      if (failed) return showGate(false, failed);
+    }
+    if (state.health.access_code_required && !state.accessCode && !state.session) return showGate(false);
     try {
       state.manifest = await getJson("/api/manifest");
     } catch (e) {
@@ -1076,19 +1168,65 @@
     selectCase(start.case_id);
   }
 
-  function showGate(rejected) {
+  function showGate(rejected, note) {
     if (DROP) { state.kase = null; intake.shut(); }
     showSample();
     $("#side").replaceChildren(el("div", { class: "side-head" }, el("span", { class: "label" }, "Patients")));
+    $("#ask").replaceChildren();
+    $("#agent-base").hidden = true;
+    if (state.health && state.health.email_signin) return signIn(keep.get(EMAIL_KEY) || "", note || (rejected ? "Please sign in again." : ""));
     // the prompt, its field and its button sit together in the middle of the pane, where the eye already is
     const input = el("input", { type: "password", autocomplete: "off", placeholder: "Access code", "aria-label": "Access code", required: true });
     agent.card(el("form", { class: "gatecard", onsubmit: (ev) => { ev.preventDefault(); state.accessCode = input.value.trim(); store.set(CODE_KEY, state.accessCode); boot(); } },
       [el("b", {}, "Enter your access code"),
         el("div", { class: "gate-row" }, input, el("button", { class: "btn", type: "submit" }, "Enter")),
         rejected ? el("p", { class: "gate-note" }, "That code was not accepted.") : null].filter(Boolean)));
-    $("#ask").replaceChildren();
-    $("#agent-base").hidden = true;
     input.focus();                                               // also brings the field into view where the pane sits below the window
+  }
+  /** Sign-in by email in two steps: the address, then the code sent to it. */
+  function signIn(email, note) {
+    const field = el("input", { type: "email", autocomplete: "email", placeholder: "Email", "aria-label": "Email", required: true, value: email });
+    const go = el("button", { class: "btn", type: "submit" }, "Send code");
+    const said = el("p", { class: "gate-note" }, note);
+    // the page checks the fields itself, so that every message is in the page's language, not the browser's
+    agent.card(el("form", { class: "gatecard", novalidate: true, onsubmit: async (ev) => {
+      ev.preventDefault();
+      const address = field.value.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) { said.textContent = "Enter a full email address, like name@example.com."; return; }
+      go.disabled = true; go.textContent = "Sending…"; said.textContent = "";
+      const failed = await auth.send(address);
+      if (!failed) return enterCode(address);
+      go.disabled = false; go.textContent = "Send code"; said.textContent = failed;
+    } }, [el("b", {}, "Sign in to use OpenSLA"),
+      el("p", { class: "gate-sub" }, "Enter your email and we will send you a sign-in code."),
+      el("div", { class: "gate-row" }, field, go), said]));
+    field.focus();
+  }
+  function enterCode(email) {
+    const field = el("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "Code", "aria-label": "Sign-in code",
+      maxlength: "12", required: true, oninput: () => { field.value = field.value.replace(/\D/g, ""); } });
+    const go = el("button", { class: "btn", type: "submit" }, "Sign in");
+    const said = el("p", { class: "gate-note" });
+    const again = el("button", { class: "linkbtn", type: "button", onclick: async () => {
+      again.disabled = true; said.textContent = "";
+      const failed = await auth.send(email);
+      again.disabled = false;
+      said.textContent = failed || "A new code is on its way.";
+    } }, "Send a new code");
+    agent.card(el("form", { class: "gatecard", novalidate: true, onsubmit: async (ev) => {
+      ev.preventDefault();
+      const code = field.value.replace(/\D/g, "");
+      if (code.length < 6) { said.textContent = "Enter the code from the email."; return; }
+      go.disabled = true; said.textContent = "";
+      const failed = await auth.verify(email, code);
+      if (!failed) return boot();
+      go.disabled = false; said.textContent = failed;
+    } }, [el("b", {}, "Check your email"),
+      el("p", { class: "gate-sub" }, "Enter the code sent to " + email + ". If it is not in your inbox, look in spam."),
+      el("div", { class: "gate-row" }, field, go),
+      el("div", { class: "gate-links" }, again, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(email, "") }, "Use another email")),
+      said]));
+    field.focus();
   }
   function showOffline() {
     if (DROP) { state.kase = null; intake.shut(); }

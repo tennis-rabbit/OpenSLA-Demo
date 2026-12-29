@@ -201,6 +201,9 @@ h1, h2, h3, p { margin: 0; }
 .gate-row input:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(20,18,11,.08); }
 .gate-row .btn { height: 38px; }
 .gate-note { font-size: .8rem; color: #b3401f; }
+.gate-note:empty { display: none; }
+.gate-sub { max-width: 320px; font-size: .84rem; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.gate-links { display: flex; gap: 1rem; }
 .start-actions { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: .9rem; }
 .start-actions .btn svg { width: 13px; height: 13px; fill: currentColor; }
 
