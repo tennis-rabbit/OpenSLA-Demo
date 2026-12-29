@@ -1297,7 +1297,7 @@
       const wrong = v.name.length < 2 ? ["Enter your name.", f.name] : !EMAIL_RE.test(v.email) ? ["Enter a full email address, like name@example.com.", f.email]
         : v.institution.length < 2 ? ["Enter your institution.", f.institution] : !v.role ? ["Choose your role.", f.role]
         : !/^[A-Za-z0-9_.-]{2,60}$/.test(v.physionet_username) ? ["Enter your PhysioNet username: letters, digits, dots, dashes or underscores.", f.physionet]
-        : v.purpose.length < 10 ? ["Say in a sentence what you will use the demo for.", f.purpose]
+        : v.purpose.length < 10 ? ["Tell us in a few words what you will use the demo for (at least 10 characters).", f.purpose]
         : unticked ? ["Tick every statement of the agreement.", unticked[1]] : null;
       if (wrong) return tell(wrong[0], wrong[1]);
       go.disabled = true; go.textContent = "Sending…"; tell("");
