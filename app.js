@@ -15,7 +15,8 @@
   const CODE_KEY = "opensla-access:" + API;                    // an access code is remembered per backend, for this tab only
   const SESSION_KEY = "opensla-session:" + API;                // a sign-in by email is remembered per backend, across visits
   const EMAIL_KEY = "opensla-email";
-  const NOT_APPROVED = "This email does not have approved access yet.";
+  const NOT_APPROVED = "This email does not have approved access yet. Request access below.";
+  const PENDING = "Your request for this email is still under review. We will email you when it is approved.";
   const SVG = "http://www.w3.org/2000/svg";
   const REDUCE = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
@@ -156,6 +157,7 @@
       try { r = await post("otp?redirect_to=" + back, { email, create_user: true }); } catch (e) { return "The sign-in service is not reachable. Try again in a moment."; }
       if (r.status === 200) return "";
       if (/does not have approved access/i.test(r.text)) return NOT_APPROVED;
+      if (/still under review/i.test(r.text)) return PENDING;
       // a code went to this address moments ago and is in the inbox: that is a send, not an error
       if (/only request this after|for security purposes/i.test(r.text)) return "";
       // the demo's own limits on codes come with a sentence for the visitor
@@ -1098,6 +1100,7 @@
       run++;
       made.clear();
       log.replaceChildren(el("div", { class: "startcard" }, node), anchor);
+      log.scrollTop = 0;
     }
 
     /** An empty pane: the conversation starts from nothing. */
@@ -1221,16 +1224,21 @@
   /** The agreement's statements, in a fold that starts closed. */
   const terms = (a) => el("details", { class: "gate-terms" }, el("summary", {}, "Read the agreement"), el("ul", {}, a.items.map((i) => el("li", {}, i.text))));
 
-  /** Sign-in by email in two steps: the address, then the code sent to it. */
-  function signIn(email, note) {
+  /** A field gets the cursor without moving the page; on a phone it waits for a tap, so the keyboard does not open by itself. */
+  const quietFocus = (node) => { if (!matchMedia("(pointer: coarse)").matches) node.focus({ preventScroll: true }); };
+
+  /** Sign-in by email in two steps: the address, then the code sent to it. `agreed` ticks the agreement for a visitor who
+      has just agreed to it in the request form. */
+  function signIn(email, note, agreed) {
     const field = el("input", { type: "email", autocomplete: "email", placeholder: "Email", "aria-label": "Email", required: true, value: email });
     const go = el("button", { class: "btn", type: "submit" }, "Send code");
     const said = el("p", { class: "gate-note" }, note);
     const a = agreement(), approval = !!(state.health && state.health.access && state.health.access.approval);
     const box = a ? el("input", { type: "checkbox", "aria-label": "I agree to the OpenSLA data access agreement" }) : null;
+    if (box && agreed) box.checked = true;
     const ask = el("button", { class: "linkbtn", type: "button", onclick: () => requestAccess(field.value.trim().toLowerCase()) }, "Request access");
-    const links = el("div", { class: "gate-links" }, ask);
-    links.hidden = !approval && note !== NOT_APPROVED;
+    const links = el("div", { class: "gate-links" }, el("span", { class: "gate-new" }, "New here? ", ask));
+    links.hidden = note === PENDING || (!approval && note !== NOT_APPROVED);
     // the page checks the fields itself, so that every message is in the page's language, not the browser's
     agent.card(el("form", { class: "gatecard", novalidate: true, onsubmit: async (ev) => {
       ev.preventDefault();
@@ -1242,12 +1250,13 @@
       if (!failed) return enterCode(address);
       go.disabled = false; go.textContent = "Send code"; said.textContent = failed;
       if (failed === NOT_APPROVED) links.hidden = false;
+      if (failed === PENDING) links.hidden = true;
     } }, [el("b", {}, "Sign in to use OpenSLA"),
-      el("p", { class: "gate-sub" }, approval ? "Enter the email your access was approved for, and we will send you a sign-in code." : "Enter your email and we will send you a sign-in code."),
+      el("p", { class: "gate-sub" }, approval ? "Enter your approved email and we will send you a sign-in code." : "Enter your email and we will send you a sign-in code."),
       el("div", { class: "gate-row" }, field, go),
       a ? el("div", { class: "gate-agree" }, el("label", { class: "gate-check" }, box, el("span", {}, "I agree to the OpenSLA data access agreement")), terms(a)) : null,
       said, links].filter(Boolean)));
-    field.focus();
+    quietFocus(field);
   }
 
   /** Ask for access: who the visitor is, and the agreement, statement by statement. An administrator approves it. */
@@ -1264,19 +1273,34 @@
     };
     const boxes = (a ? a.items : []).map((i) => [i, el("input", { type: "checkbox", "aria-label": i.text })]);
     const go = el("button", { class: "btn", type: "submit" }, "Send request");
-    const said = el("p", { class: "gate-note" });
+    const said = el("p", { class: "gate-note", role: "alert" });
+    const goRow = el("div", { class: "gate-row gate-end" }, go);
+    const agree = boxes.length ? el("div", { class: "gate-agree" }, boxes.map(([i, b]) => el("label", { class: "gate-check" }, b, el("span", {}, i.text)))) : null;
     const FIELD = { email: "email", name: "name", institution: "institution", role: "role", physionet_username: "PhysioNet username", purpose: "intended use" };
-    agent.card(el("form", { class: "gatecard", novalidate: true, onsubmit: async (ev) => {
+    const AT = { email: f.email, name: f.name, institution: f.institution, role: f.role, physionet_username: f.physionet, purpose: f.purpose };
+    /** Say what is wrong under the field it is about (or under the button), and put the cursor there. */
+    const tell = (text, field) => {
+      said.textContent = text;
+      for (const node of Object.values(f)) node.removeAttribute("aria-invalid");
+      if (!field) return goRow.after(said);
+      const spot = field.type === "checkbox" ? agree : field;
+      if (field.type !== "checkbox") field.setAttribute("aria-invalid", "true");
+      spot.after(said);
+      field.focus({ preventScroll: true });
+      spot.scrollIntoView({ block: "nearest", behavior: REDUCE ? "auto" : "smooth" });
+    };
+    agent.card(el("form", { class: "gatecard", novalidate: true, oninput: (ev) => ev.target.removeAttribute("aria-invalid"), onsubmit: async (ev) => {
       ev.preventDefault();
       const v = { name: f.name.value.trim(), email: f.email.value.trim().toLowerCase(), institution: f.institution.value.trim(), role: f.role.value,
         physionet_username: f.physionet.value.trim(), purpose: f.purpose.value.trim() };
-      const wrong = v.name.length < 2 ? "Enter your name." : !EMAIL_RE.test(v.email) ? "Enter a full email address, like name@example.com."
-        : v.institution.length < 2 ? "Enter your institution." : !v.role ? "Choose your role."
-        : !/^[A-Za-z0-9_.-]{2,60}$/.test(v.physionet_username) ? "Enter your PhysioNet username: letters, digits, dots, dashes or underscores."
-        : v.purpose.length < 10 ? "Say in a sentence what you will use the demo for."
-        : boxes.some(([, b]) => !b.checked) ? "Tick every statement of the agreement." : "";
-      if (wrong) { said.textContent = wrong; return; }
-      go.disabled = true; go.textContent = "Sending…"; said.textContent = "";
+      const unticked = boxes.find(([, b]) => !b.checked);
+      const wrong = v.name.length < 2 ? ["Enter your name.", f.name] : !EMAIL_RE.test(v.email) ? ["Enter a full email address, like name@example.com.", f.email]
+        : v.institution.length < 2 ? ["Enter your institution.", f.institution] : !v.role ? ["Choose your role.", f.role]
+        : !/^[A-Za-z0-9_.-]{2,60}$/.test(v.physionet_username) ? ["Enter your PhysioNet username: letters, digits, dots, dashes or underscores.", f.physionet]
+        : v.purpose.length < 10 ? ["Say in a sentence what you will use the demo for.", f.purpose]
+        : unticked ? ["Tick every statement of the agreement.", unticked[1]] : null;
+      if (wrong) return tell(wrong[0], wrong[1]);
+      go.disabled = true; go.textContent = "Sending…"; tell("");
       let res = null, body = {};
       try {
         res = await fetch(API + "/api/request-access", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -1284,26 +1308,30 @@
         body = await res.json().catch(() => ({}));
       } catch (e) { /* said below */ }
       go.disabled = false; go.textContent = "Send request";
-      if (res && res.ok) return requested(v.email, body.status);
-      said.textContent = !res ? "The demo backend is not reachable. Try again in a moment."
+      if (res && res.ok) return requested(v.email, body.status, body.already);
+      if (res && res.status === 400 && FIELD[body.detail]) return tell("Check the " + FIELD[body.detail] + ".", AT[body.detail]);
+      tell(!res ? "The demo backend is not reachable. Try again in a moment."
         : res.status === 429 ? "Too many requests from this network today. Try again tomorrow."
-        : res.status === 400 && FIELD[body.detail] ? "Check the " + FIELD[body.detail] + "."
-        : "The request was not accepted (" + res.status + "). Try again in a moment.";
+        : "The request was not accepted (" + res.status + "). Try again in a moment.");
     } }, [el("b", {}, "Request access"),
       el("p", { class: "gate-sub" }, "OpenSLA shows records from MIMIC-III and MC-MED. Access is for PhysioNet credentialed users, approved by the OpenSLA team."),
       el("div", { class: "gate-form" }, f.name, f.email, f.institution, f.role, f.physionet, f.purpose),
-      boxes.length ? el("div", { class: "gate-agree" }, boxes.map(([i, b]) => el("label", { class: "gate-check" }, b, el("span", {}, i.text)))) : null,
-      el("div", { class: "gate-row gate-end" }, go),
+      agree,
+      goRow,
       said,
-      el("div", { class: "gate-links" }, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(f.email.value.trim().toLowerCase(), "") }, "Back to sign in"))].filter(Boolean)));
-    (email ? f.name : f.email).focus();
+      el("div", { class: "gate-links" }, el("button", { class: "linkbtn", type: "button",
+        onclick: () => signIn(f.email.value.trim().toLowerCase(), "", boxes.length > 0 && boxes.every(([, b]) => b.checked)) }, "Back to sign in"))].filter(Boolean)));
+    (email ? f.name : f.email).focus({ preventScroll: true });
   }
-  /** After a request: what happens next. */
-  function requested(email, status) {
+  /** After a request: what happens next. The visitor agreed to every statement in the form, so the sign-in card comes ticked. */
+  function requested(email, status, already) {
+    const approved = status === "approved";
     agent.card(el("div", { class: "gatecard" },
-      el("b", {}, status === "approved" ? "Access approved" : "Request received"),
-      el("p", { class: "gate-sub" }, status === "approved" ? email + " already has access. Sign in with it." : "We will email " + email + " when your access is approved."),
-      el("div", { class: "gate-links" }, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(email, "") }, "Back to sign in"))));
+      el("b", {}, approved ? "Access approved" : already ? "Request already received" : "Request received"),
+      el("p", { class: "gate-sub" }, approved ? email + " already has access. Sign in with it."
+        : already ? "Your request for " + email + " is still under review. We will email you when it is approved."
+        : "We will email " + email + " when your access is approved."),
+      el("div", { class: "gate-links" }, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(email, "", true) }, approved ? "Sign in" : "Back to sign in"))));
   }
   function enterCode(email) {
     const field = el("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "Code", "aria-label": "Sign-in code",
@@ -1327,9 +1355,9 @@
     } }, [el("b", {}, "Check your email"),
       el("p", { class: "gate-sub" }, "Enter the code sent to " + email + ". If it is not in your inbox, look in spam."),
       el("div", { class: "gate-row" }, field, go),
-      el("div", { class: "gate-links" }, again, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(email, "") }, "Use another email")),
+      el("div", { class: "gate-links" }, again, el("button", { class: "linkbtn", type: "button", onclick: () => signIn(email, "", true) }, "Use another email")),
       said]));
-    field.focus();
+    field.focus({ preventScroll: true });
   }
   function showOffline() {
     if (DROP) { state.kase = null; intake.shut(); }
