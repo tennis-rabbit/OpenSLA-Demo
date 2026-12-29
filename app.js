@@ -1178,12 +1178,28 @@
     const start = [state.cases.get(decodeURIComponent(location.hash.slice(1))), state.cases.get(CFG.featuredCase)].find(inDemo) || state.visits[0].steps[0];
     $("#nav-cases").hidden = false;
     $("#cases").hidden = false;
+    const out = $("#nav-signout");
+    out.hidden = !state.session;
+    out.title = state.session && state.session.email ? "Signed in as " + state.session.email : "";
     renderCases();
     if (DROP) return intake.open();
     selectCase(start.case_id);
   }
 
+  /** Ends the sign-in by email, also on the server, and starts the page again at the sign-in card. */
+  async function signOut() {
+    const s = state.session, at = state.health && state.health.email_signin;
+    if (s && at) {
+      try {
+        await fetch(at.url.replace(/\/+$/, "") + "/auth/v1/logout", { method: "POST", headers: { apikey: at.key, Authorization: "Bearer " + s.access_token } });
+      } catch (e) { /* the session is forgotten here either way */ }
+    }
+    auth.forget();
+    location.replace(location.pathname + location.search);
+  }
+
   function showGate(rejected, note) {
+    $("#nav-signout").hidden = !state.session;                    // a session without approval can still be ended, to try another email
     if (DROP) { state.kase = null; intake.shut(); }
     showSample();
     $("#side").replaceChildren(el("div", { class: "side-head" }, el("span", { class: "label" }, "Patients")));
@@ -2110,6 +2126,7 @@
   // ---------- page chrome ----------
   function toCases() { $("#cases").scrollIntoView({ behavior: REDUCE ? "auto" : "smooth" }); }
   $("#nav-cases").addEventListener("click", toCases);
+  $("#nav-signout").addEventListener("click", signOut);
   $("#brand").addEventListener("click", (ev) => { ev.preventDefault(); window.scrollTo({ top: 0, behavior: REDUCE ? "auto" : "smooth" }); });
   $("#scrim").addEventListener("click", closeDrawer);
   $("#replay").addEventListener("click", () => {            // play OpenSLA's reading again, as a fresh conversation
